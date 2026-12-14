@@ -20,7 +20,7 @@ class ExportJob(QThread):
     progress = Signal(int)
 
     def __init__(self, options, paths, index, *, current_image, current_gt, current_prediction,
-                 comparison, entries, project_boxes, parent=None):
+                 comparison, entries, project_boxes, catalog=None, parent=None):
         super().__init__(parent)
         self.options = options
         self.current_path = paths[index]
@@ -36,6 +36,7 @@ class ExportJob(QThread):
         self.resolve = comparison.export_resolver(self.read_layers) if comparison else None
         self.entries = dict(entries)
         self.project_boxes = project_boxes
+        self.catalog = catalog
         self.directory = None
         self.written = 0
         self.skipped = 0
@@ -45,6 +46,7 @@ class ExportJob(QThread):
     def _boxes(self, path, image):
         result = {"gt": [], "prediction": []}
         pair = None
+        size = (image.width(), image.height())
         for layer in self.read_layers:
             if path == self.current_path and self.current_boxes[layer] is not None:
                 result[layer] = self.current_boxes[layer]
@@ -52,10 +54,12 @@ class ExportJob(QThread):
                 if pair is None:
                     with xml_io_lock:
                         pair = self.resolve(path)
-                result[layer] = AnnotationXml.open_path(pair[layer]).boxes
+                result[layer] = AnnotationXml.open_path(pair[layer], image_size=size, catalog=self.catalog).boxes
             elif layer == "gt":
                 entry = ImageEntry.lookup(path, self.entries)
-                doc = AnnotationXml.for_image(entry, image.width(), image.height(), self.project_boxes.get(path, []))
+                doc = AnnotationXml.for_image(
+                    entry, image.width(), image.height(), self.project_boxes.get(path, []), catalog=self.catalog
+                )
                 result[layer] = doc.boxes
         return result
 

@@ -1,4 +1,4 @@
-"""Open an annotation dataset and optionally attach GT and prediction XML sources."""
+"""Open an annotation dataset and optionally attach GT and prediction XML/TXT sources."""
 
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QMenu, QMessageBox, QToolButton, QVBoxLayout,
 )
 
-from image_dataset import image_extensions
+from image_dataset import image_extensions, is_label_file
 
 
 class ComparisonDialog(QDialog):
@@ -22,11 +22,11 @@ class ComparisonDialog(QDialog):
         grid = QGridLayout()
         layout.addLayout(grid)
         self.image_edit = self._add_row(grid, 0, "图片或文件夹", source,
-                                        "图片文件夹、单张图片或对应的 XML")
+                                        "图片文件夹、单张图片或对应的 XML / TXT 标签")
         self.gt_edit = self._add_row(grid, 1, "可编辑标签", gt_source,
-                                     "可选已有 XML 或空文件夹，留空时自动匹配")
+                                     "可选已有 XML / TXT 或空文件夹，留空时自动匹配")
         self.prediction_edit = self._add_row(grid, 2, "只读对照标签", prediction_source,
-                                             "可选 · 指定对照 XML 文件夹或文件")
+                                             "可选 · 指定对照 XML / TXT 文件夹或文件")
         grid.setColumnStretch(1, 1)
         self._xml_owners = {edit: self._source_key() for edit in (self.gt_edit, self.prediction_edit)}
         self._current_source = self._source_key() if active_dataset else None
@@ -61,7 +61,7 @@ class ComparisonDialog(QDialog):
         button.setPopupMode(QToolButton.MenuButtonPopup)
         button.clicked.connect(lambda: self._choose_folder(edit, label))
         menu = QMenu(button)
-        file_action = menu.addAction("选图片或 XML 文件…" if row == 0 else "选 XML 文件…")
+        file_action = menu.addAction("选图片或标签文件…" if row == 0 else "选标签文件 (XML/TXT)…")
         file_action.triggered.connect(lambda: self._choose_file(edit, label))
         button.setMenu(menu)
         grid.addWidget(button, row, 2)
@@ -76,15 +76,15 @@ class ComparisonDialog(QDialog):
 
     def _update_hint(self):
         current = self._current_source and self._source_key() == self._current_source
-        intro = ("可直接更改当前图片列表的 XML 来源。" if current
+        intro = ("可直接更改当前图片列表的标签来源。" if current
                  else "只选图片或文件夹即可开始标注。")
-        self.hint.setText(intro + "可编辑标签可选空文件夹，首次保存时会创建同名 XML。")
+        self.hint.setText(intro + "支持 XML 与 YOLO TXT 标签；可编辑标签可选空文件夹，首次保存时会创建同名标签。")
         if current and self._binding_image:
-            binding = f"单个 XML 绑定到 {self._binding_image.name}。"
+            binding = f"单个标签文件绑定到 {self._binding_image.name}。"
         else:
-            binding = "打开新文件夹时，单个 XML 绑定到唯一同名图片。异名 XML 请从对应图片打开。"
-        source_help = ("选目录时按每张图的文件名匹配。指定一项 XML 来源后，"
-                       "另一项会在图片旁及其 xml 子目录中查找。")
+            binding = "打开新文件夹时，单个标签文件绑定到唯一同名图片。异名标签请从对应图片打开。"
+        source_help = ("选目录时按每张图的文件名匹配。指定一项标签来源后，"
+                       "另一项会在图片旁及其 xml / labels 子目录中查找。")
         for widget in (self.hint, self.gt_edit, self.prediction_edit):
             widget.setToolTip(binding + source_help)
 
@@ -104,12 +104,12 @@ class ComparisonDialog(QDialog):
         return str(path if path.is_dir() else path.parent)
 
     def _choose_file(self, edit, label):
-        file_filter = "XML 文件 (*.xml)"
-        title = f"选择{label} XML 文件"
+        file_filter = "标签文件 (*.xml *.txt);;XML 文件 (*.xml);;YOLO TXT 文件 (*.txt);;所有文件 (*)"
+        title = f"选择{label}文件"
         if edit is self.image_edit:
             patterns = " ".join(f"*.{ext}" for ext in sorted(image_extensions()))
-            file_filter = f"图片或 XML ({patterns} *.xml);;所有文件 (*)"
-            title = "选择图片或同名 XML"
+            file_filter = f"图片或标签 ({patterns} *.xml *.txt);;所有文件 (*)"
+            title = "选择图片或同名标签文件"
         path, _ = QFileDialog.getOpenFileName(self, title, self._start_directory(edit), file_filter)
         if path:
             edit.setText(path)
@@ -117,7 +117,7 @@ class ComparisonDialog(QDialog):
                 self._clear_stale_sources()
 
     def _choose_folder(self, edit, label):
-        title = "选择图片文件夹（含子目录）" if edit is self.image_edit else f"选择{label} XML 文件夹"
+        title = "选择图片文件夹（含子目录）" if edit is self.image_edit else f"选择{label}文件夹"
         path = QFileDialog.getExistingDirectory(self, title, self._start_directory(edit))
         if path:
             edit.setText(path)
@@ -130,19 +130,19 @@ class ComparisonDialog(QDialog):
         if not text:
             return None
         path = Path(text).expanduser().resolve()
-        if path.is_dir() or (path.is_file() and path.suffix.lower() == ".xml"):
+        if path.is_dir() or (path.is_file() and is_label_file(path)):
             return path
-        raise ValueError(f"请选择已有的{label} XML 文件或文件夹。")
+        raise ValueError(f"请选择已有的{label}文件（XML / TXT）或文件夹。")
 
     def accept(self):
         try:
             text = self.image_edit.text().strip()
             if not text:
-                raise ValueError("请选择图片、图片文件夹或同名 XML。")
+                raise ValueError("请选择图片、图片文件夹或同名标签文件（XML / TXT）。")
             image = Path(text).expanduser().resolve()
             if not image.is_dir() and not (image.is_file() and (
-                    image.suffix.lower() == ".xml" or QImageReader(str(image)).canRead())):
-                raise ValueError("请选择已有的图片、图片文件夹或同名 XML。")
+                    is_label_file(image) or QImageReader(str(image)).canRead())):
+                raise ValueError("请选择已有的图片、图片文件夹或同名标签文件（XML / TXT）。")
             self._clear_stale_sources()
             gt = self._source(self.gt_edit, "可编辑标签")
             prediction = self._source(self.prediction_edit, "只读对照标签")

@@ -37,10 +37,10 @@ class ExportDialog(QDialog):
         self.form.addRow("导出内容", self.mode)
 
         self.layers = QComboBox()
-        self.layers.addItem("1 号 XML · 可编辑标签", ("gt",))
+        self.layers.addItem("1 号标签 · 可编辑标签", ("gt",))
         if prediction_boxes is not None:
-            self.layers.addItem("2 号 XML · 只读对照标签", ("prediction",))
-            self.layers.addItem("两个 XML", ("gt", "prediction"))
+            self.layers.addItem("2 号标签 · 只读对照标签", ("prediction",))
+            self.layers.addItem("两份标签", ("gt", "prediction"))
             self.layers.setCurrentIndex(2)
         self.form.addRow("绘制标注", self.layers)
 
@@ -59,7 +59,7 @@ class ExportDialog(QDialog):
                 name = box["label"]
                 class_names[name] = None
                 x, y, width, height = box["bbox"]
-                item = QListWidgetItem(f"{title} #{index + 1}　{name}　({x}, {y})　{width} × {height}")
+                item = QListWidgetItem(f"{title} #{index + 1}　{name}　({x:g}, {y:g})　{width:g} × {height:g}")
                 item.setData(Qt.UserRole, (layer, index))
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 checked = layer == "gt" and index == selected_gt

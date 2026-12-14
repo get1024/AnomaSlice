@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from annotation_store import AnnotationStore, LabelCatalog
 from bbox_canvas import BoxCanvasMixin
 from comparison_dialog import ComparisonDialog
-from comparison_paths import ComparisonSources
+from comparison_paths import ComparisonSources, same_xml_path
 from dataset_recall_label import DatasetRecallLabel
 from export_dialog import ExportDialog
 from export_job import ExportJob
@@ -31,8 +31,9 @@ from json_storage import write_json_atomic
 from slicer import SlicerThread
 from update_dialog import UpdateDialog
 from update_install import launch_update
-from image_dataset import ImageEntry, scan_folder
+from image_dataset import ImageEntry, is_label_file, label_dataset_root, scan_folder, yolo_mirror_parts
 from xml_annotations import AnnotationXml
+from yolo_annotations import AnnotationTxt
 
 
 class CanvasWidget(BoxCanvasMixin, SliceCanvas):
@@ -378,6 +379,18 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "类别表尚未保存", str(error))
                 continue
             self._set_catalog(dialog.catalog)
+            if self._current_image is not None and self._current_image_path is not None:
+                width, height = self._current_image.width(), self._current_image.height()
+                if isinstance(self._xml_document, AnnotationTxt) and not self._boxes_dirty:
+                    self._load_annotations(self._current_image_path, width, height)
+                elif self._comparison:
+                    try:
+                        pair = self._comparison.resolve(self._current_image_path)
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        if pair.prediction.suffix.casefold() == ".txt":
+                            self._load_prediction(pair.prediction, width, height)
             break
         dialog.deleteLater()
 
@@ -386,14 +399,14 @@ class MainWindow(QMainWindow):
             return
         self._boxes_dirty = boxes != self._xml_document.boxes
         self._show_boxes(boxes)
-        self.annotation_save_label.setText("有未保存的 XML 修改。" if self._boxes_dirty else self._xml_status())
+        self.annotation_save_label.setText("有未保存的标签修改。" if self._boxes_dirty else self._xml_status())
 
     def _xml_status(self):
         doc = self._xml_document
         if doc.exists:
             return f"可编辑标签 · {doc.path.name}"
         if doc.boxes:
-            return "已载入旧标注，保存后生成 XML。"
+            return f"已载入旧标注，保存后生成 {doc.path.suffix.upper().lstrip('.')}。"
         return f"保存后新建可编辑标签 · {doc.path.name}"
 
     def _save_xml(self):
@@ -405,11 +418,11 @@ class MainWindow(QMainWindow):
             target = (self._comparison.resolve(image).gt if self._comparison
                       else self._image_entries[image].target())
             if target != doc.path:
-                raise ValueError("图片的同名 XML 已变化，请重新打开图片。")
-            doc.save(self.canvas.get_annotations())
+                raise ValueError("图片的同名标签已变化，请重新打开图片。")
+            doc.save(self.canvas.get_annotations(), catalog=self.label_catalog)
         except (OSError, ValueError) as error:
-            self.annotation_save_label.setText(f"XML 保存失败：{error}")
-            QMessageBox.warning(self, "XML 尚未保存", str(error))
+            self.annotation_save_label.setText(f"标签保存失败：{error}")
+            QMessageBox.warning(self, "标签尚未保存", str(error))
             return False
         self._boxes_dirty = False
         self.save_xml_button.setEnabled(False)
@@ -421,7 +434,7 @@ class MainWindow(QMainWindow):
             return True
         if protect_current:
             answer = QMessageBox.question(
-                self, "对照 XML 有未保存修改",
+                self, "对照标签有未保存修改",
                 "当前编辑的文件已被选作只读对照标签。放弃这些修改并开始对照？",
                 QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel,
             )
@@ -471,10 +484,13 @@ class MainWindow(QMainWindow):
             entry = ImageEntry.lookup(path, self._image_entries)
             if self._comparison:
                 pair = self._comparison.resolve(path)
-                self._load_prediction(pair.prediction)
-                doc = AnnotationXml.open_path(pair.gt)
+                self._load_prediction(pair.prediction, width, height)
+                doc = AnnotationXml.open_path(pair.gt, image_size=(width, height), catalog=self.label_catalog)
             else:
-                doc = AnnotationXml.for_image(entry, width, height, self.project_manager.annotations.get(path, []))
+                doc = AnnotationXml.for_image(
+                    entry, width, height, self.project_manager.annotations.get(path, []),
+                    catalog=self.label_catalog,
+                )
             self._xml_document = doc
             self.canvas.set_annotations(doc.boxes)
             self._show_boxes(doc.boxes)
@@ -739,14 +755,16 @@ class MainWindow(QMainWindow):
         if self._comparison and doc is not None and self._prediction_boxes is not None:
             self.dataset_recall.update_image(self._current_image_path, boxes, self._prediction_boxes)
 
-    def _load_prediction(self, path):
+    def _load_prediction(self, path, width, height):
         self.prediction_status.show()
         self.prediction_status.setToolTip(str(path))
         try:
-            boxes = AnnotationXml.open_path(path, must_exist=True).boxes
+            boxes = AnnotationXml.open_path(
+                path, must_exist=True, image_size=(width, height), catalog=self.label_catalog
+            ).boxes
         except FileNotFoundError:
             self._prediction_boxes = []
-            self.prediction_status.setText("只读对照标签 · 本图无匹配 XML")
+            self.prediction_status.setText("只读对照标签 · 本图无匹配标签")
             return
         except (OSError, ValueError) as error:
             self.dataset_recall.image_error(self._current_image_path, error)
@@ -765,7 +783,16 @@ class MainWindow(QMainWindow):
             gt, prediction = self._comparison.source_paths_for(anchor)
         elif self._xml_document and self._xml_document.exists:
             path = self._xml_document.path
-            if path.parent not in (anchor.parent, anchor.parent / "xml"):
+            local_parents = {anchor.parent, anchor.parent / "xml", anchor.parent / "labels", anchor.parent / "txt"}
+            in_yolo_mirror = False
+            if self._dataset_source and self._dataset_source.is_dir():
+                try:
+                    mirror = yolo_mirror_parts(anchor.parent.relative_to(self._dataset_source))
+                    label_rel = tuple(p.casefold() for p in path.parent.relative_to(self._dataset_source).parts)
+                    in_yolo_mirror = mirror is not None and label_rel == mirror
+                except ValueError:
+                    in_yolo_mirror = False
+            if path.parent not in local_parents and not in_yolo_mirror:
                 gt = path.parent if path.stem.casefold() == anchor.stem.casefold() else path
         dialog = ComparisonDialog(self._dataset_source, self, gt_source=gt, prediction_source=prediction,
                                   active_dataset=active, binding_image=anchor)
@@ -787,8 +814,8 @@ class MainWindow(QMainWindow):
     def _open_dataset_path(self, source, roles=(None, None)):
         selected = None if source.is_dir() else source
         root = source if selected is None else source.parent
-        if selected and selected.suffix.casefold() == ".xml" and root.name.casefold() == "xml":
-            root = root.parent
+        if selected and is_label_file(selected):
+            root = label_dataset_root(selected)
         self._open_source(root, selected, comparison_sources=roles if any(roles) else None)
 
     def _protect_pending_prediction(self, comparison):
@@ -831,7 +858,7 @@ class MainWindow(QMainWindow):
             self._prediction_boxes = None
             self.prediction_status.hide()
             if comparison:
-                self._load_prediction(pair.prediction)
+                self._load_prediction(pair.prediction, self._current_image.width(), self._current_image.height())
             self._show_boxes(self.canvas.get_annotations())
         elif self._current_image is not None:
             self._load_annotations(self._current_image_path, self._current_image.width(), self._current_image.height())
@@ -867,7 +894,8 @@ class MainWindow(QMainWindow):
             return
         worker = ExportJob(options, self._image_list, self._image_index, current_image=self._current_image,
                            current_gt=gt, current_prediction=predictions, comparison=self._comparison,
-                           entries=self._image_entries, project_boxes=self.project_manager.annotations, parent=self)
+                           entries=self._image_entries, project_boxes=self.project_manager.annotations,
+                           catalog=self.label_catalog, parent=self)
         self._export_thread = worker
         self.export_action.setEnabled(False)
         progress = QProgressDialog("正在导出图片…", "取消", 0, len(worker.images), self)
@@ -905,16 +933,16 @@ class MainWindow(QMainWindow):
 
     def _open_source(self, folder, selected=None, *, comparison_sources=None):
         source = selected or folder
-        selected_xml = selected is not None and selected.suffix.lower() == ".xml"
+        selected_label = selected is not None and is_label_file(selected)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            entries = scan_folder(folder, recursive=selected is None or selected_xml, selected=selected)
+            entries = scan_folder(folder, recursive=selected is None or selected_label, selected=selected)
         finally:
             QApplication.restoreOverrideCursor()
-        if selected_xml:
-            matches = [entry for entry in entries if entry.xml == selected]
+        if selected_label:
+            matches = [entry for entry in entries if entry.xml is not None and same_xml_path(entry.xml, selected)]
             if len(matches) != 1:
-                raise ValueError("未找到 XML 唯一对应的图片。请选择图片或图片文件夹，再指定 XML 来源。")
+                raise ValueError("未找到标签文件唯一对应的图片。请选择图片或图片文件夹，再指定标签来源。")
             selected = matches[0].image
         paths = [entry.image for entry in entries]
         if not paths or (selected is not None and selected not in paths):
@@ -922,7 +950,7 @@ class MainWindow(QMainWindow):
         comparison = None
         if comparison_sources is not None:
             gt, prediction = comparison_sources
-            if selected_xml and gt is None and source != prediction:
+            if selected_label and gt is None and source != prediction:
                 gt = source
             anchor = selected or self._folder_anchor(paths, (gt, prediction))
             comparison = ComparisonSources(anchor, gt, prediction, images=paths,
@@ -932,7 +960,7 @@ class MainWindow(QMainWindow):
         protect_current = self._protect_pending_prediction(comparison)
         if not self._prepare_image_change(protect_current=protect_current, autosave=True):
             return
-        if selected_xml or comparison:
+        if selected_label or comparison:
             self.mode_combo.setCurrentIndex(0)
         self._comparison = comparison
         self._dataset_source = source
@@ -962,11 +990,11 @@ class MainWindow(QMainWindow):
                 if len(matches) == 1:
                     owners.add(matches[0])
                 elif matches:
-                    raise ValueError(f"{source.name} 对应多张图片，请选择具体图片或指定 XML 文件夹。")
+                    raise ValueError(f"{source.name} 对应多张图片，请选择具体图片或指定标签文件夹。")
         if len(owners) == 1:
             return owners.pop()
         if any(p and p.is_file() for p in roles):
-            raise ValueError("无法确定单个 XML 对应的起始图片。请选择具体图片或指定 XML 文件夹。")
+            raise ValueError("无法确定单个标签文件对应的起始图片。请选择具体图片或指定标签文件夹。")
         return images[0]
 
     def _start_dataset_metrics(self):

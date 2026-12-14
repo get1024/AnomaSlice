@@ -133,6 +133,25 @@ def verify_runtime(window):
         window._on_save_current()
         if not AnnotationXml.open(entry).boxes or model_path.read_bytes() != model_bytes:
             raise RuntimeError("Comparison edits did not save exclusively to GT")
+        yolo_root = directory / "yolo_dataset"
+        yolo_img_dir = yolo_root / "images" / "test"
+        yolo_lbl_dir = yolo_root / "labels" / "test"
+        yolo_img_dir.mkdir(parents=True)
+        yolo_lbl_dir.mkdir(parents=True)
+        yolo_image = yolo_img_dir / "样本.png"
+        if not image.save(str(yolo_image)):
+            raise RuntimeError("YOLO sample PNG writer failed")
+        yolo_label = yolo_lbl_dir / "样本.txt"
+        yolo_label.write_text("1 0.500000 0.500000 0.250000 0.500000\n", encoding="utf-8")
+        window._open_dataset_path(yolo_root)
+        yolo_boxes = window.canvas.get_annotations()
+        if len(yolo_boxes) != 1 or yolo_boxes[0]["label"] != "划痕" or yolo_boxes[0]["bbox"] != [24.0, 8.0, 16.0, 16.0]:
+            raise RuntimeError(f"Frozen YOLO TXT load failed: {yolo_boxes}")
+        window.canvas.set_annotations([{"label": "污渍", "bbox": [0, 0, 32, 16]}])
+        window.canvas.annotations_changed(window.canvas.get_annotations())
+        window._on_save_current()
+        if yolo_label.read_text(encoding="utf-8").strip() != "2 0.250000 0.250000 0.500000 0.500000":
+            raise RuntimeError(f"Frozen YOLO TXT save failed: {yolo_label.read_text(encoding='utf-8')!r}")
         canvas = CanvasWidget()
         try:
             if not canvas.load_image(image_path, image=loaded):

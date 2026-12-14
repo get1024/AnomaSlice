@@ -40,9 +40,10 @@ class DatasetMetricsScan(QThread):
                 image = image.resolve()
                 with xml_io_lock:
                     pair = resolve(image)
-                gt = AnnotationXml.open_path(pair.gt).boxes
-                predictions = AnnotationXml.open_path(pair.prediction).boxes
-                counts[image] = match_counts(gt, predictions, self._min_coverage)
+                gt_doc = AnnotationXml.open_path(pair.gt, image_path=image)
+                size = getattr(gt_doc, "_image_size", None)
+                predictions = AnnotationXml.open_path(pair.prediction, image_size=size, image_path=image).boxes
+                counts[image] = match_counts(gt_doc.boxes, predictions, self._min_coverage)
             except Exception as error:
                 # Keep individual XML, path and matcher failures visible in the result.
                 errors[image] = str(error) or type(error).__name__

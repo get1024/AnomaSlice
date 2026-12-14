@@ -34,6 +34,34 @@ def label_color(label):
     return palette.get(label) or QColor.fromHsv(sum(ord(c) * 37 for c in label) % 360, 180, 255).name()
 
 
+def write_annotation_bytes(path, encoded, expected_source, *, kind="XML"):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Serialize cooperating reviewers, then check that the source on disk is still ours.
+    lock = QLockFile(str(path) + ".anomaslice.lock")
+    if not lock.tryLock(0):
+        raise OSError(f"无法锁定 {kind}，请检查目录写权限或稍后重试。")
+    try:
+        output = QSaveFile(str(path))
+        if not output.open(QIODevice.WriteOnly):
+            raise OSError(output.errorString())
+        if output.write(encoded) != len(encoded):
+            output.cancelWriting()
+            raise OSError(output.errorString())
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != expected_source:
+            output.cancelWriting()
+            raise ValueError(f"{kind} 已被其他程序修改。请重新打开图片后再审核。")
+        with xml_io_lock:
+            if not output.commit():
+                raise OSError(output.errorString())
+    finally:
+        lock.unlock()
+
+
 def _children(node, name):
     return [child for child in node.childNodes
             if child.nodeType == Node.ELEMENT_NODE and child.tagName == name]
@@ -92,13 +120,19 @@ class AnnotationXml:
         self.boxes = deepcopy(self._original)
 
     @classmethod
-    def open(cls, entry):
-        return cls.open_path(entry.target(), must_exist=entry.xml is not None)
+    def open(cls, entry, *, image_size=None, catalog=None):
+        return cls.open_path(
+            entry.target(),
+            must_exist=entry.xml is not None,
+            image_size=image_size,
+            image_path=entry.image,
+            catalog=catalog,
+        )
 
     @classmethod
-    def for_image(cls, entry, width, height, embedded_boxes):
+    def for_image(cls, entry, width, height, embedded_boxes, *, catalog=None):
         """Read plain-mode GT, including adjacent JSON and older projects."""
-        doc = cls.open(entry)
+        doc = cls.open(entry, image_size=(width, height), catalog=catalog)
         if not doc.exists:
             store = AnnotationStore()
             if Path(store.sidecar_path(entry.image)).exists():
@@ -108,7 +142,17 @@ class AnnotationXml:
         return doc
 
     @classmethod
-    def open_path(cls, path, *, must_exist=False):
+    def open_path(cls, path, *, must_exist=False, image_size=None, image_path=None, catalog=None):
+        path = Path(path)
+        if path.suffix.casefold() == ".txt":
+            from yolo_annotations import AnnotationTxt
+            return AnnotationTxt.open_path(
+                path,
+                must_exist=must_exist,
+                image_size=image_size,
+                image_path=image_path,
+                catalog=catalog,
+            )
         try:
             with xml_io_lock:
                 source = path.read_bytes()
@@ -122,7 +166,8 @@ class AnnotationXml:
     def exists(self):
         return self._source is not None
 
-    def save(self, boxes):
+    def save(self, boxes, *, catalog=None):
+        del catalog
         if self.exists and boxes == self.boxes:
             return
         # Keep the opening DOM as a template so undo can restore a deleted node, including
@@ -179,29 +224,6 @@ class AnnotationXml:
             minidom.parseString(encoded).unlink()
         except ExpatError as error:
             raise ValueError(f"标签含 XML 无法保存的字符：{error}") from error
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Serialize cooperating reviewers, then check that the source on disk is still ours.
-        lock = QLockFile(str(self.path) + ".anomaslice.lock")
-        if not lock.tryLock(0):
-            raise OSError("无法锁定 XML，请检查目录写权限或稍后重试。")
-        try:
-            output = QSaveFile(str(self.path))
-            if not output.open(QIODevice.WriteOnly):
-                raise OSError(output.errorString())
-            if output.write(encoded) != len(encoded):
-                output.cancelWriting()
-                raise OSError(output.errorString())
-            try:
-                current = self.path.read_bytes()
-            except FileNotFoundError:
-                current = None
-            if current != self._source:
-                output.cancelWriting()
-                raise ValueError("XML 已被其他程序修改。请重新打开图片后再审核。")
-            with xml_io_lock:
-                if not output.commit():
-                    raise OSError(output.errorString())
-        finally:
-            lock.unlock()
+        write_annotation_bytes(self.path, encoded, self._source, kind="XML")
         self._source = encoded
         self.boxes = deepcopy(boxes)
