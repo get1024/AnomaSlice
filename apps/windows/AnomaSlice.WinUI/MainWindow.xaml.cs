@@ -1,0 +1,1122 @@
+using System.Numerics;
+using AnomaSlice.Interop;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Geometry;
+using Microsoft.Graphics.Canvas.Text;
+using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
+using Windows.Graphics.DirectX;
+using Windows.System;
+using Windows.UI;
+
+namespace AnomaSlice.WinUI;
+
+public sealed partial class MainWindow : Window
+{
+    private const ulong GpuOverviewMaxDim = 4096;
+
+    private readonly WorkspaceViewModel _vm = new();
+    private readonly DispatcherQueueTimer _aliasTimer;
+
+    private CanvasBitmap? _overviewBitmap;
+    private CanvasBitmap? _maskOverlayBitmap;
+    private CanvasBitmap? _deepZoomTileBitmap;
+    private Rect _deepZoomTileSceneRect;
+
+    private double _zoom = 1.0;
+    private double _fitZoom = 1.0;
+    private Vector2 _panOffset = Vector2.Zero;
+    private bool _userAdjustedView;
+
+    private bool _isPanning;
+    private Point _panLastPoint;
+    private bool _isDrawingBox;
+    private Point _boxStartScene;
+    private Point _boxCurrentScene;
+    private Rect? _pendingBoxScene;
+    private int? _renamingBoxIndex;
+    private bool _suppressListSync;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1460, 920));
+
+        _aliasTimer = DispatcherQueue.CreateTimer();
+        _aliasTimer.Interval = TimeSpan.FromMilliseconds(800);
+        _aliasTimer.IsRepeating = false;
+        _aliasTimer.Tick += (_, _) => CommitInlineLabel();
+
+        _vm.PropertyChanged += (_, e) =>
+        {
+            DispatcherQueue.TryEnqueue(() => SyncUiFromViewModel(e.PropertyName));
+        };
+
+        Closed += (_, _) =>
+        {
+            DisposeGpuResources();
+            _vm.Dispose();
+        };
+    }
+
+    public void RunSmokeTestAndExit()
+    {
+        var cat = _vm.Engine.GetCatalog();
+        if (cat.Records.Count < 4)
+        {
+            Environment.Exit(1);
+        }
+        Close();
+    }
+
+    private void DisposeGpuResources()
+    {
+        _overviewBitmap?.Dispose();
+        _overviewBitmap = null;
+        _maskOverlayBitmap?.Dispose();
+        _maskOverlayBitmap = null;
+        _deepZoomTileBitmap?.Dispose();
+        _deepZoomTileBitmap = null;
+    }
+
+    private void SyncUiFromViewModel(string? propertyName)
+    {
+        StatusText.Text = _vm.StatusMessage;
+        PositionLabel.Text = _vm.PositionSummary;
+        ExportTopButton.IsEnabled = _vm.Images.Count > 0;
+        RecallPanel.Visibility = _vm.HasComparison && _vm.Mode == WorkMode.BoundingBoxAnnotation
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RecallText.Text = _vm.RecallBadgeText;
+
+        if (propertyName is null or nameof(WorkspaceViewModel.CurrentImagePath))
+        {
+            ReloadCurrentImageTexture();
+            RefreshBoxListUi();
+        }
+        else if (propertyName == nameof(WorkspaceViewModel.SelectedBoxIndex))
+        {
+            _suppressListSync = true;
+            BoxListView.SelectedIndex = _vm.SelectedBoxIndex ?? -1;
+            _suppressListSync = false;
+            GpuCanvas.Invalidate();
+        }
+        else if (propertyName is nameof(WorkspaceViewModel.CurrentCellIndex) or nameof(WorkspaceViewModel.TotalCells))
+        {
+            CellProgressText.Text = _vm.TotalCells > 0
+                ? $"单元进度：{Math.Min(_vm.CurrentCellIndex + 1, _vm.TotalCells)} / {_vm.TotalCells}"
+                : "单元进度：-/-";
+            RefreshMaskTexture();
+            GpuCanvas.Invalidate();
+        }
+    }
+
+    private void ReloadCurrentImageTexture()
+    {
+        DisposeGpuResources();
+        if (string.IsNullOrEmpty(_vm.CurrentImagePath) || GpuCanvas.Device == null)
+        {
+            GpuCanvas.Invalidate();
+            return;
+        }
+
+        try
+        {
+            using var buffer = _vm.Engine.DecodeOverviewBgra8(_vm.CurrentImagePath, GpuOverviewMaxDim);
+            _overviewBitmap = CanvasBitmap.CreateFromBytes(
+                GpuCanvas,
+                buffer.AsReadOnlySpan().ToArray(),
+                (int)buffer.Width,
+                (int)buffer.Height,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized);
+
+            ResolutionInfoText.Text = $"{_vm.ImageWidth} × {_vm.ImageHeight} px";
+            _userAdjustedView = false;
+            FitImageToViewport();
+
+            if (_vm.Mode == WorkMode.PatchSlicing)
+            {
+                RefreshMaskTexture();
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"图片解码失败：{ex.Message}";
+        }
+
+        _suppressListSync = true;
+        ImageListView.SelectedIndex = _vm.CurrentIndex;
+        if (_vm.CurrentIndex >= 0 && _vm.CurrentIndex < ImageListView.Items.Count)
+        {
+            ImageListView.ScrollIntoView(ImageListView.Items[_vm.CurrentIndex]);
+        }
+        _suppressListSync = false;
+
+        GpuCanvas.Invalidate();
+    }
+
+    private void RefreshMaskTexture()
+    {
+        _maskOverlayBitmap?.Dispose();
+        _maskOverlayBitmap = null;
+        if (_vm.Mode != WorkMode.PatchSlicing || string.IsNullOrEmpty(_vm.CurrentImagePath) || GpuCanvas.Device == null)
+        {
+            return;
+        }
+        try
+        {
+            var alpha = (byte)Math.Clamp(_vm.MaskOpacityPercent * 255 / 100, 0, 255);
+            using var buf = _vm.Engine.RenderMaskOverlayBgra8(_vm.CurrentImagePath, GpuOverviewMaxDim, alpha);
+            _maskOverlayBitmap = CanvasBitmap.CreateFromBytes(
+                GpuCanvas,
+                buf.AsReadOnlySpan().ToArray(),
+                (int)buf.Width,
+                (int)buf.Height,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized);
+        }
+        catch
+        {
+            // Mask overlay stays empty until initialized
+        }
+    }
+
+    /// <summary>
+    /// Dynamically stream a crisp 1:1 full-resolution Direct2D viewport tile when zoomed deep into &gt;5120x5120 / 16K+ images!
+    /// </summary>
+    private void UpdateDeepZoomTileIfNeeded()
+    {
+        if (_overviewBitmap == null
+            || string.IsNullOrEmpty(_vm.CurrentImagePath)
+            || (_vm.ImageWidth <= GpuOverviewMaxDim && _vm.ImageHeight <= GpuOverviewMaxDim))
+        {
+            _deepZoomTileBitmap?.Dispose();
+            _deepZoomTileBitmap = null;
+            return;
+        }
+
+        var overviewRatio = (double)_overviewBitmap.SizeInPixels.Width / Math.Max(1.0, _vm.ImageWidth);
+        if (_zoom <= overviewRatio * 1.35)
+        {
+            _deepZoomTileBitmap?.Dispose();
+            _deepZoomTileBitmap = null;
+            return;
+        }
+
+        var vw = Math.Max(1.0, CanvasHost.ActualWidth);
+        var vh = Math.Max(1.0, CanvasHost.ActualHeight);
+        var tl = ScreenToScene(new Point(0, 0));
+        var br = ScreenToScene(new Point(vw, vh));
+
+        var x0 = (ulong)Math.Clamp(Math.Floor(tl.X), 0, Math.Max(0.0, _vm.ImageWidth - 1.0));
+        var y0 = (ulong)Math.Clamp(Math.Floor(tl.Y), 0, Math.Max(0.0, _vm.ImageHeight - 1.0));
+        var x1 = (ulong)Math.Clamp(Math.Ceiling(br.X), x0 + 1, _vm.ImageWidth);
+        var y1 = (ulong)Math.Clamp(Math.Ceiling(br.Y), y0 + 1, _vm.ImageHeight);
+        var rw = Math.Min(x1 - x0, GpuOverviewMaxDim);
+        var rh = Math.Min(y1 - y0, GpuOverviewMaxDim);
+
+        var requested = new Rect(x0, y0, rw, rh);
+        if (_deepZoomTileBitmap != null && requested == _deepZoomTileSceneRect)
+        {
+            return;
+        }
+
+        try
+        {
+            using var tileBuf = _vm.Engine.DecodeRegionBgra8(_vm.CurrentImagePath, x0, y0, rw, rh);
+            _deepZoomTileBitmap?.Dispose();
+            _deepZoomTileBitmap = CanvasBitmap.CreateFromBytes(
+                GpuCanvas,
+                tileBuf.AsReadOnlySpan().ToArray(),
+                (int)tileBuf.Width,
+                (int)tileBuf.Height,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized);
+            _deepZoomTileSceneRect = requested;
+        }
+        catch
+        {
+            // Keep smooth overview mipmap on transient viewport edges
+        }
+    }
+
+    private void FitImageToViewport()
+    {
+        if (_vm.ImageWidth == 0 || _vm.ImageHeight == 0 || CanvasHost.ActualWidth <= 4 || CanvasHost.ActualHeight <= 4)
+        {
+            return;
+        }
+        var sx = CanvasHost.ActualWidth / _vm.ImageWidth;
+        var sy = CanvasHost.ActualHeight / _vm.ImageHeight;
+        _fitZoom = Math.Max(0.0001, Math.Min(sx, sy));
+        _zoom = _fitZoom;
+        _panOffset = new Vector2(
+            (float)((CanvasHost.ActualWidth - _vm.ImageWidth * _zoom) * 0.5),
+            (float)((CanvasHost.ActualHeight - _vm.ImageHeight * _zoom) * 0.5));
+        _deepZoomTileBitmap?.Dispose();
+        _deepZoomTileBitmap = null;
+        PositionInlineEditor();
+        GpuCanvas.Invalidate();
+    }
+
+    private Point ScreenToScene(Point screen) =>
+        new((screen.X - _panOffset.X) / _zoom, (screen.Y - _panOffset.Y) / _zoom);
+
+    private Point SceneToScreen(Point scene) =>
+        new(scene.X * _zoom + _panOffset.X, scene.Y * _zoom + _panOffset.Y);
+
+    private Point ClampToImage(Point scene) =>
+        new(
+            Math.Clamp(scene.X, 0, _vm.ImageWidth),
+            Math.Clamp(scene.Y, 0, _vm.ImageHeight));
+
+    private void GpuCanvas_Draw(CanvasControl sender, CanvasDrawEventArgs args)
+    {
+        var ds = args.DrawingSession;
+        if (_overviewBitmap == null || _vm.ImageWidth == 0 || _vm.ImageHeight == 0)
+        {
+            return;
+        }
+
+        var destRect = new Rect(_panOffset.X, _panOffset.Y, _vm.ImageWidth * _zoom, _vm.ImageHeight * _zoom);
+        var interpolation = _zoom >= 2.0
+            ? CanvasImageInterpolation.NearestNeighbor
+            : CanvasImageInterpolation.HighQualityCubic;
+
+        ds.DrawImage(_overviewBitmap, destRect, _overviewBitmap.Bounds, 1.0f, interpolation);
+
+        if (_deepZoomTileBitmap != null)
+        {
+            var tileScreenTopLeft = SceneToScreen(new Point(_deepZoomTileSceneRect.X, _deepZoomTileSceneRect.Y));
+            var tileDest = new Rect(
+                tileScreenTopLeft.X,
+                tileScreenTopLeft.Y,
+                _deepZoomTileSceneRect.Width * _zoom,
+                _deepZoomTileSceneRect.Height * _zoom);
+            ds.DrawImage(_deepZoomTileBitmap, tileDest, _deepZoomTileBitmap.Bounds, 1.0f, interpolation);
+        }
+
+        if (_vm.Mode == WorkMode.BoundingBoxAnnotation)
+        {
+            DrawBoxes(ds);
+        }
+        else
+        {
+            DrawSlicingOverlays(ds, destRect);
+        }
+    }
+
+    private void DrawBoxes(CanvasDrawingSession ds)
+    {
+        using var dashStyle = new CanvasStrokeStyle { DashStyle = CanvasDashStyle.Dash };
+        using var labelFormat = new CanvasTextFormat
+        {
+            FontFamily = "Microsoft YaHei UI",
+            FontSize = 12,
+            WordWrapping = CanvasWordWrapping.NoWrap
+        };
+
+        var predColor = Color.FromArgb(255, 0x00, 0xD5, 0xE8);
+        for (var i = 0; i < _vm.PredictionBoxes.Count; i++)
+        {
+            var b = _vm.PredictionBoxes[i];
+            var screenRect = SceneRectToScreen(b.X, b.Y, b.Width, b.Height);
+            ds.DrawRectangle(screenRect, predColor, 2.0f, dashStyle);
+            DrawCaptionBadge(ds, labelFormat, screenRect, $"对照 {i + 1} · {b.Label}", predColor, below: true);
+        }
+
+        for (var i = 0; i < _vm.GtBoxes.Count; i++)
+        {
+            var b = _vm.GtBoxes[i];
+            var selected = _vm.SelectedBoxIndex == i;
+            var color = ParseHexColor(b.Color, LabelPaletteColor(b.Label));
+            var screenRect = SceneRectToScreen(b.X, b.Y, b.Width, b.Height);
+            ds.FillRectangle(screenRect, Color.FromArgb((byte)(selected ? 38 : 14), color.R, color.G, color.B));
+            ds.DrawRectangle(screenRect, selected ? Colors.White : color, selected ? 3.0f : 2.0f);
+            DrawCaptionBadge(ds, labelFormat, screenRect, $"{i + 1} · {b.Label}", color, below: false);
+        }
+
+        if (_isDrawingBox || _pendingBoxScene.HasValue)
+        {
+            var r = _pendingBoxScene ?? NormalizeRect(_boxStartScene, _boxCurrentScene);
+            var sr = SceneRectToScreen(r.X, r.Y, r.Width, r.Height);
+            var draftColor = Color.FromArgb(255, 0x49, 0xBA, 0xFF);
+            ds.FillRectangle(sr, Color.FromArgb(30, 0x49, 0xBA, 0xFF));
+            ds.DrawRectangle(sr, draftColor, 2.0f, dashStyle);
+        }
+    }
+
+    private void DrawSlicingOverlays(CanvasDrawingSession ds, Rect imageScreenRect)
+    {
+        if (_maskOverlayBitmap != null)
+        {
+            ds.DrawImage(_maskOverlayBitmap, imageScreenRect, _maskOverlayBitmap.Bounds, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+        }
+
+        var step = Math.Max(1.0, _vm.Stride);
+        var gridColor = Color.FromArgb(150, 0, 255, 255);
+        for (double x = 0; x <= _vm.ImageWidth; x += step)
+        {
+            var sx = (float)(x * _zoom + _panOffset.X);
+            ds.DrawLine(sx, (float)imageScreenRect.Top, sx, (float)imageScreenRect.Bottom, gridColor, 1.0f);
+        }
+        for (double y = 0; y <= _vm.ImageHeight; y += step)
+        {
+            var sy = (float)(y * _zoom + _panOffset.Y);
+            ds.DrawLine((float)imageScreenRect.Left, sy, (float)imageScreenRect.Right, sy, gridColor, 1.0f);
+        }
+
+        var cols = (_vm.ImageWidth + _vm.Stride - 1) / _vm.Stride;
+        if (cols > 0 && _vm.CurrentCellIndex < _vm.TotalCells)
+        {
+            var row = _vm.CurrentCellIndex / cols;
+            var col = _vm.CurrentCellIndex % cols;
+            var cx = col * _vm.Stride;
+            var cy = row * _vm.Stride;
+            var cw = Math.Min(_vm.Stride, _vm.ImageWidth - cx);
+            var ch = Math.Min(_vm.Stride, _vm.ImageHeight - cy);
+            var activeRect = SceneRectToScreen(cx, cy, cw, ch);
+            ds.DrawRectangle(activeRect, Colors.Magenta, 3.0f);
+        }
+    }
+
+    private static void DrawCaptionBadge(
+        CanvasDrawingSession ds,
+        CanvasTextFormat fmt,
+        Rect boxScreen,
+        string caption,
+        Color accent,
+        bool below)
+    {
+        using var layout = new CanvasTextLayout(ds, caption, fmt, 420, 26);
+        var w = (float)layout.LayoutBounds.Width + 12f;
+        var h = (float)layout.LayoutBounds.Height + 6f;
+        var x = (float)boxScreen.Left;
+        var y = below ? (float)boxScreen.Bottom + 2f : (float)boxScreen.Top - h - 2f;
+        var badge = new Rect(x, y, w, h);
+        ds.FillRectangle(badge, Color.FromArgb(225, 24, 28, 35));
+        ds.FillRectangle(new Rect(x, y, 2.5, h), accent);
+        ds.DrawTextLayout(layout, x + 6f, y + 3f, Colors.White);
+    }
+
+    private Rect SceneRectToScreen(double x, double y, double w, double h)
+    {
+        var tl = SceneToScreen(new Point(x, y));
+        return new Rect(tl.X, tl.Y, Math.Max(1.0, w * _zoom), Math.Max(1.0, h * _zoom));
+    }
+
+    private static Rect NormalizeRect(Point a, Point b) =>
+        new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y));
+
+    private void CanvasHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_userAdjustedView)
+        {
+            FitImageToViewport();
+        }
+        else
+        {
+            PositionInlineEditor();
+        }
+    }
+
+    private void CanvasHost_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_vm.ImageWidth == 0)
+        {
+            return;
+        }
+        var pt = e.GetCurrentPoint(CanvasHost);
+        var delta = pt.Properties.MouseWheelDelta;
+        if (delta == 0)
+        {
+            return;
+        }
+
+        var factor = Math.Pow(1.25, delta / 120.0);
+        var targetZoom = Math.Clamp(_zoom * factor, _fitZoom * 0.1, Math.Max(64.0, _fitZoom * 30.0));
+        var anchorScene = ScreenToScene(pt.Position);
+        _zoom = targetZoom;
+        _panOffset = new Vector2(
+            (float)(pt.Position.X - anchorScene.X * _zoom),
+            (float)(pt.Position.Y - anchorScene.Y * _zoom));
+        _userAdjustedView = true;
+
+        UpdateDeepZoomTileIfNeeded();
+        PositionInlineEditor();
+        GpuCanvas.Invalidate();
+        e.Handled = true;
+    }
+
+    private void CanvasHost_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_vm.ImageWidth == 0)
+        {
+            return;
+        }
+        var pt = e.GetCurrentPoint(CanvasHost);
+        CanvasHost.CapturePointer(e.Pointer);
+
+        if (pt.Properties.IsRightButtonPressed)
+        {
+            _isPanning = true;
+            _panLastPoint = pt.Position;
+            e.Handled = true;
+            return;
+        }
+
+        if (pt.Properties.IsLeftButtonPressed)
+        {
+            var scene = ScreenToScene(pt.Position);
+            if (_vm.Mode == WorkMode.PatchSlicing)
+            {
+                if (scene.X >= 0 && scene.Y >= 0 && scene.X < _vm.ImageWidth && scene.Y < _vm.ImageHeight)
+                {
+                    var cols = (_vm.ImageWidth + _vm.Stride - 1) / _vm.Stride;
+                    _vm.CurrentCellIndex = ((ulong)scene.Y / _vm.Stride) * cols + ((ulong)scene.X / _vm.Stride);
+                }
+                e.Handled = true;
+                return;
+            }
+
+            if (InlineLabelEditor.Visibility == Visibility.Visible)
+            {
+                if (!string.IsNullOrWhiteSpace(InlineLabelEditor.Text))
+                {
+                    CommitInlineLabel();
+                }
+                else
+                {
+                    CancelInlineEditor();
+                }
+            }
+
+            if (scene.X >= 0 && scene.Y >= 0 && scene.X <= _vm.ImageWidth && scene.Y <= _vm.ImageHeight)
+            {
+                _isDrawingBox = true;
+                _boxStartScene = ClampToImage(scene);
+                _boxCurrentScene = _boxStartScene;
+                GpuCanvas.Invalidate();
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void CanvasHost_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(CanvasHost);
+        if (_isPanning)
+        {
+            var dx = (float)(pt.Position.X - _panLastPoint.X);
+            var dy = (float)(pt.Position.Y - _panLastPoint.Y);
+            _panOffset += new Vector2(dx, dy);
+            _panLastPoint = pt.Position;
+            _userAdjustedView = true;
+            UpdateDeepZoomTileIfNeeded();
+            PositionInlineEditor();
+            GpuCanvas.Invalidate();
+            e.Handled = true;
+        }
+        else if (_isDrawingBox)
+        {
+            _boxCurrentScene = ClampToImage(ScreenToScene(pt.Position));
+            GpuCanvas.Invalidate();
+            e.Handled = true;
+        }
+    }
+
+    private void CanvasHost_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        CanvasHost.ReleasePointerCapture(e.Pointer);
+        if (_isPanning)
+        {
+            _isPanning = false;
+            e.Handled = true;
+            return;
+        }
+        if (_isDrawingBox)
+        {
+            _isDrawingBox = false;
+            var endScene = ClampToImage(ScreenToScene(e.GetCurrentPoint(CanvasHost).Position));
+            var r = NormalizeRect(_boxStartScene, endScene);
+            if (r.Width < 2 || r.Height < 2)
+            {
+                _vm.SelectedBoxIndex = HitTestBox(endScene);
+                GpuCanvas.Invalidate();
+            }
+            else
+            {
+                _pendingBoxScene = new Rect(
+                    Math.Floor(r.X),
+                    Math.Floor(r.Y),
+                    Math.Max(1, Math.Ceiling(r.Right) - Math.Floor(r.X)),
+                    Math.Max(1, Math.Ceiling(r.Bottom) - Math.Floor(r.Y)));
+                _renamingBoxIndex = null;
+                ShowInlineEditor(string.Empty);
+                GpuCanvas.Invalidate();
+            }
+            e.Handled = true;
+        }
+    }
+
+    private void CanvasHost_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (_vm.Mode != WorkMode.BoundingBoxAnnotation || _vm.ImageWidth == 0)
+        {
+            return;
+        }
+        var scene = ScreenToScene(e.GetPosition(CanvasHost));
+        var hit = HitTestBox(scene);
+        if (hit.HasValue)
+        {
+            _vm.SelectedBoxIndex = hit.Value;
+            _renamingBoxIndex = hit.Value;
+            _pendingBoxScene = null;
+            ShowInlineEditor(_vm.GtBoxes[hit.Value].Label);
+            e.Handled = true;
+        }
+    }
+
+    private int? HitTestBox(Point scene)
+    {
+        for (var i = _vm.GtBoxes.Count - 1; i >= 0; i--)
+        {
+            var b = _vm.GtBoxes[i];
+            if (scene.X >= b.X && scene.X <= b.X + b.Width && scene.Y >= b.Y && scene.Y <= b.Y + b.Height)
+            {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    private void ShowInlineEditor(string initialText)
+    {
+        _aliasTimer.Stop();
+        InlineLabelEditor.Text = initialText;
+        InlineLabelEditor.Visibility = Visibility.Visible;
+        PositionInlineEditor();
+        InlineLabelEditor.Focus(FocusState.Programmatic);
+        InlineLabelEditor.SelectAll();
+    }
+
+    private void PositionInlineEditor()
+    {
+        if (InlineLabelEditor.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+        Rect? target = _pendingBoxScene;
+        if (!target.HasValue && _renamingBoxIndex is int idx && idx >= 0 && idx < _vm.GtBoxes.Count)
+        {
+            var b = _vm.GtBoxes[idx];
+            target = new Rect(b.X, b.Y, b.Width, b.Height);
+        }
+        if (!target.HasValue)
+        {
+            return;
+        }
+        var screenPos = SceneToScreen(new Point(target.Value.X, target.Value.Y));
+        var x = Math.Clamp(screenPos.X, 8, Math.Max(8, CanvasHost.ActualWidth - 268));
+        var y = Math.Clamp(screenPos.Y - 40, 8, Math.Max(8, CanvasHost.ActualHeight - 44));
+        Canvas.SetLeft(InlineLabelEditor, x);
+        Canvas.SetTop(InlineLabelEditor, y);
+    }
+
+    private void CancelInlineEditor()
+    {
+        _aliasTimer.Stop();
+        _pendingBoxScene = null;
+        _renamingBoxIndex = null;
+        InlineLabelEditor.Visibility = Visibility.Collapsed;
+        InlineLabelEditor.Text = string.Empty;
+        GpuCanvas.Invalidate();
+    }
+
+    private void CommitInlineLabel()
+    {
+        _aliasTimer.Stop();
+        var raw = InlineLabelEditor.Text.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return;
+        }
+        try
+        {
+            if (_renamingBoxIndex is int idx)
+            {
+                _vm.RenameBox(idx, raw);
+            }
+            else if (_pendingBoxScene is Rect r)
+            {
+                _vm.AddBox(r.X, r.Y, r.Width, r.Height, raw);
+            }
+            CancelInlineEditor();
+            RefreshBoxListUi();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex.Message;
+        }
+    }
+
+    private void InlineLabelEditor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _aliasTimer.Stop();
+        var decision = _vm.InspectTypedToken(InlineLabelEditor.Text, out _);
+        if (decision == LabelTypingDecision.AutoConfirmNow)
+        {
+            CommitInlineLabel();
+        }
+        else if (decision == LabelTypingDecision.Wait800MsForLongerToken)
+        {
+            _aliasTimer.Start();
+        }
+    }
+
+    private void InlineLabelEditor_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            CommitInlineLabel();
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            CancelInlineEditor();
+            e.Handled = true;
+        }
+    }
+
+    private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (InlineLabelEditor.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+        if (e.Key == VirtualKey.A)
+        {
+            _vm.NavigatePrevious();
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.D)
+        {
+            _vm.NavigateNext();
+            e.Handled = true;
+        }
+        else if (e.Key is VirtualKey.Delete or VirtualKey.Back && _vm.Mode == WorkMode.BoundingBoxAnnotation)
+        {
+            _vm.DeleteSelectedBox();
+            RefreshBoxListUi();
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            CancelInlineEditor();
+            _vm.SelectedBoxIndex = null;
+            e.Handled = true;
+        }
+    }
+
+    private void RefreshBoxListUi()
+    {
+        _suppressListSync = true;
+        BoxListView.Items.Clear();
+        for (var i = 0; i < _vm.GtBoxes.Count; i++)
+        {
+            var b = _vm.GtBoxes[i];
+            var conf = string.IsNullOrEmpty(b.Confidence) ? "" : $"   {b.Confidence}";
+            BoxListView.Items.Add($"{i + 1} · {b.Label}{conf}  ({b.X:0}, {b.Y:0}, {b.Width:0}×{b.Height:0})");
+        }
+        BoxListView.SelectedIndex = _vm.SelectedBoxIndex ?? -1;
+        BoxCountText.Text = $"可编辑标签（实线）：{_vm.GtBoxes.Count}";
+        _suppressListSync = false;
+        GpuCanvas.Invalidate();
+    }
+
+    private async void OpenDatasetButton_Click(object sender, RoutedEventArgs e)
+    {
+        var sourceBox = new TextBox { Header = "图片文件夹、单张图片或标签路径", PlaceholderText = @"D:\dataset\images" };
+        var gtBox = new TextBox { Header = "可编辑标签（可选，留空自动匹配 xml / labels）" };
+        var predBox = new TextBox { Header = "只读对照标签（可选，填写后自动计算全库缺陷检出率）" };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 480 };
+        panel.Children.Add(sourceBox);
+        panel.Children.Add(gtBox);
+        panel.Children.Add(predBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "打开标注数据集",
+            Content = panel,
+            PrimaryButtonText = "打开",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(sourceBox.Text))
+        {
+            try
+            {
+                await _vm.OpenDatasetAsync(
+                    sourceBox.Text.Trim(),
+                    string.IsNullOrWhiteSpace(gtBox.Text) ? null : gtBox.Text.Trim(),
+                    string.IsNullOrWhiteSpace(predBox.Text) ? null : predBox.Text.Trim());
+                ImageListView.ItemsSource = _vm.Images;
+                DatasetSummaryText.Text = $"共 {_vm.Images.Count} 张图片";
+                ReloadCurrentImageTexture();
+                RefreshBoxListUi();
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("无法打开数据集", ex.Message);
+            }
+        }
+    }
+
+    private async void EditCatalogButton_Click(object sender, RoutedEventArgs e)
+    {
+        var current = _vm.Engine.GetCatalog();
+        var linesBox = new TextBox
+        {
+            AcceptsReturn = true,
+            Height = 220,
+            Header = "每行一个类别（格式：类别名: 别名1, 别名2）",
+            Text = string.Join(
+                Environment.NewLine,
+                current.Records.Select(r => $"{r.Name}: {string.Join(", ", r.Aliases)}"))
+        };
+        var dlg = new ContentDialog
+        {
+            Title = "缺陷种类与别名",
+            Content = linesBox,
+            PrimaryButtonText = "保存",
+            SecondaryButtonText = "恢复默认四类",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        var result = await dlg.ShowAsync();
+        try
+        {
+            if (result == ContentDialogResult.Secondary)
+            {
+                _vm.Engine.SetCatalog(
+                [
+                    new("掉漆", ["1", "drop_paint"]),
+                    new("划痕", ["2", "scratch"]),
+                    new("污渍", ["3", "stain"]),
+                    new("其他", ["4", "other"])
+                ]);
+            }
+            else if (result == ContentDialogResult.Primary)
+            {
+                var records = new List<LabelRecordDto>();
+                foreach (var rawLine in linesBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var parts = rawLine.Split(':', 2);
+                    var name = parts[0].Trim();
+                    var aliases = parts.Length > 1
+                        ? parts[1].Split([',', '，'], StringSplitOptions.RemoveEmptyEntries).Select(a => a.Trim()).Where(a => a.Length > 0).ToList()
+                        : [];
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        records.Add(new LabelRecordDto(name, aliases));
+                    }
+                }
+                _vm.Engine.SetCatalog(records);
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("类别表冲突", ex.Message);
+        }
+    }
+
+    private async void ExportVisualsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.Images.Count == 0)
+        {
+            return;
+        }
+        var modeCombo = new ComboBox { Header = "导出范围", SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        modeCombo.Items.Add("导出当前图片");
+        modeCombo.Items.Add("导出全部图片（多核并行）");
+        modeCombo.Items.Add("导出全部缺陷裁剪图（多核并行）");
+
+        var outDirBox = new TextBox { Header = "输出文件夹路径", Text = Path.Combine(Path.GetDirectoryName(_vm.CurrentImagePath) ?? "", "Exports") };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 440 };
+        panel.Children.Add(modeCombo);
+        panel.Children.Add(outDirBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "导出标注图片或缺陷裁剪图",
+            Content = panel,
+            PrimaryButtonText = "开始导出",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(outDirBox.Text))
+        {
+            try
+            {
+                var dir = outDirBox.Text.Trim();
+                Directory.CreateDirectory(dir);
+                var mode = modeCombo.SelectedIndex switch
+                {
+                    1 => "all_images",
+                    2 => "all_crops",
+                    _ => "current_image"
+                };
+                string[] layers = _vm.HasComparison ? ["gt", "prediction"] : ["gt"];
+                var boxesSnapshot = _vm.GtBoxes.ToList();
+                var curIdx = _vm.CurrentIndex;
+
+                var summary = await Task.Run(() => _vm.Engine.ExportVisuals(
+                    mode,
+                    layers,
+                    dir,
+                    curIdx,
+                    boxesSnapshot,
+                    onProgress: (done, total) =>
+                    {
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            StatusText.Text = $"正在并行导出 PNG：{done} / {total}";
+                        });
+                    }));
+
+                await ShowMessageAsync("导出完成", $"已导出 {summary.Written} 个 PNG 文件。\n目录：{dir}");
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("导出失败", ex.Message);
+            }
+        }
+    }
+
+    private void ModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (AnnotationSidebar == null)
+        {
+            return;
+        }
+        var slicing = ModeCombo.SelectedIndex == 1;
+        _vm.Mode = slicing ? WorkMode.PatchSlicing : WorkMode.BoundingBoxAnnotation;
+        AnnotationSidebar.Visibility = slicing ? Visibility.Collapsed : Visibility.Visible;
+        SlicingSidebar.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
+        PatchGalleryPane.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
+        RightGalleryColumn.Width = slicing ? new GridLength(260) : new GridLength(0);
+        RecallPanel.Visibility = !slicing && _vm.HasComparison ? Visibility.Visible : Visibility.Collapsed;
+        if (slicing)
+        {
+            RefreshMaskTexture();
+        }
+        GpuCanvas.Invalidate();
+    }
+
+    private void RecallRuleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _vm.MinCoverage = RecallRuleCombo.SelectedIndex == 1 ? 0.5 : 0.0;
+    }
+
+    private void ImageListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressListSync && ImageListView.SelectedIndex >= 0)
+        {
+            _vm.NavigateTo(ImageListView.SelectedIndex);
+        }
+    }
+
+    private void BoxListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressListSync)
+        {
+            _vm.SelectedBoxIndex = BoxListView.SelectedIndex >= 0 ? BoxListView.SelectedIndex : null;
+        }
+    }
+
+    private void FitImageButton_Click(object sender, RoutedEventArgs e) => FitImageToViewport();
+
+    private void DeleteBoxButton_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.DeleteSelectedBox();
+        RefreshBoxListUi();
+    }
+
+    private void ClearBoxesButton_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ClearAllBoxes();
+        RefreshBoxListUi();
+    }
+
+    private void UndoButton_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.Undo();
+        RefreshBoxListUi();
+        RefreshMaskTexture();
+    }
+
+    private void RedoButton_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.Redo();
+        RefreshBoxListUi();
+        RefreshMaskTexture();
+    }
+
+    private async void SaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_vm.CurrentIndex >= 0)
+            {
+                _vm.SaveCurrentAnnotations();
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("保存失败", ex.Message);
+        }
+    }
+
+    private void PrevImageButton_Click(object sender, RoutedEventArgs e) => _vm.NavigatePrevious();
+    private void NextImageButton_Click(object sender, RoutedEventArgs e) => _vm.NavigateNext();
+
+    private void SliceParam_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (double.IsNaN(args.NewValue))
+        {
+            return;
+        }
+        _vm.PatchWidth = (ulong)Math.Max(1, PatchWBox?.Value ?? 256);
+        _vm.PatchHeight = (ulong)Math.Max(1, PatchHBox?.Value ?? 256);
+        _vm.Stride = (ulong)Math.Max(1, StrideBox?.Value ?? 128);
+        _vm.ThresholdPercent = (int)Math.Clamp(ThresholdBox?.Value ?? 1, 0, 100);
+        GpuCanvas?.Invalidate();
+    }
+
+    private void MaskOpacitySlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        _vm.MaskOpacityPercent = (byte)Math.Clamp(e.NewValue, 0, 100);
+        RefreshMaskTexture();
+        GpuCanvas?.Invalidate();
+    }
+
+    private void MarkNormalCell_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.RecordCellDefect(false);
+        RefreshMaskTexture();
+        GpuCanvas.Invalidate();
+    }
+
+    private void MarkDefectCell_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.RecordCellDefect(true);
+        RefreshMaskTexture();
+        GpuCanvas.Invalidate();
+    }
+
+    private void ClearMask_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_vm.CurrentImagePath))
+        {
+            _vm.Engine.MaskAction("clear", _vm.CurrentImagePath, _vm.ImageWidth, _vm.ImageHeight, _vm.Stride);
+            RefreshMaskTexture();
+            GpuCanvas.Invalidate();
+        }
+    }
+
+    private async void RunSlice_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.CurrentIndex < 0)
+        {
+            return;
+        }
+        RunSliceButton.IsEnabled = false;
+        SliceProgressBar.Value = 0;
+        try
+        {
+            var idx = _vm.CurrentIndex;
+            var pw = _vm.PatchWidth;
+            var ph = _vm.PatchHeight;
+            var st = _vm.Stride;
+            var th = _vm.ThresholdPercent / 100.0;
+            var nd = _vm.NormalDir;
+            var ad = _vm.AbnormalDir;
+
+            var res = await Task.Run(() => _vm.Engine.SliceImage(
+                idx,
+                pw,
+                ph,
+                st,
+                th,
+                nd,
+                ad,
+                pct => DispatcherQueue.TryEnqueue(() => SliceProgressBar.Value = pct)));
+
+            SlicedFilesList.Items.Clear();
+            foreach (var p in res.AbnormalPaths)
+            {
+                SlicedFilesList.Items.Add($"[Abnormal] {Path.GetFileName(p)}");
+            }
+            foreach (var p in res.NormalPaths)
+            {
+                SlicedFilesList.Items.Add($"[Normal] {Path.GetFileName(p)}");
+            }
+            await ShowMessageAsync("并行切分完成", $"Normal: {res.NormalPaths.Count}\nAbnormal: {res.AbnormalPaths.Count}");
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("切分失败", ex.Message);
+        }
+        finally
+        {
+            RunSliceButton.IsEnabled = true;
+        }
+    }
+
+    private async Task ShowMessageAsync(string title, string content)
+    {
+        var dlg = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            CloseButtonText = "确定",
+            XamlRoot = RootGrid.XamlRoot
+        };
+        await dlg.ShowAsync();
+    }
+
+    private static Color LabelPaletteColor(string label) => label switch
+    {
+        "掉漆" => Colors.Yellow,
+        "划痕" => Colors.Red,
+        "污渍" => Colors.DodgerBlue,
+        "其他" => Colors.LimeGreen,
+        _ => Color.FromArgb(255, 73, 186, 255)
+    };
+
+    private static Color ParseHexColor(string hex, Color fallback)
+    {
+        var s = hex.Trim().TrimStart('#');
+        if (s.Length == 6
+            && byte.TryParse(s[0..2], System.Globalization.NumberStyles.HexNumber, null, out var r)
+            && byte.TryParse(s[2..4], System.Globalization.NumberStyles.HexNumber, null, out var g)
+            && byte.TryParse(s[4..6], System.Globalization.NumberStyles.HexNumber, null, out var b))
+        {
+            return Color.FromArgb(255, r, g, b);
+        }
+        return fallback;
+    }
+}

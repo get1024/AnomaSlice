@@ -1,0 +1,30 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.12.35527.113
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AnomaSlice.Interop", "AnomaSlice.Interop\AnomaSlice.Interop.csproj", "{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AnomaSlice.Interop.Tests", "AnomaSlice.Interop.Tests\AnomaSlice.Interop.Tests.csproj", "{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AnomaSlice.WinUI", "AnomaSlice.WinUI\AnomaSlice.WinUI.csproj", "{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1003}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1001}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1001}.Debug|x64.Build.0 = Debug|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1001}.Release|x64.ActiveCfg = Release|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1001}.Release|x64.Build.0 = Release|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1002}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1002}.Debug|x64.Build.0 = Debug|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1002}.Release|x64.ActiveCfg = Release|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1002}.Release|x64.Build.0 = Release|Any CPU
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1003}.Debug|x64.ActiveCfg = Debug|x64
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1003}.Debug|x64.Build.0 = Debug|x64
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1003}.Release|x64.ActiveCfg = Release|x64
+		{8F8E24B8-1B24-4A31-9B10-0E2D4C4A1003}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,94 @@
+name: Build Native Preview (Rust + WinUI 3 + SwiftUI)
+
+on:
+  push:
+    branches:
+      - 'feat/rust-native'
+  pull_request:
+    branches:
+      - 'feat/rust-native'
+      - 'main'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-native:
+    name: Windows 11 Native (Rust + WinUI 3 / Win2D)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust core & FFI unit tests
+        run: cargo test --workspace
+
+      - name: Build release FFI DLL
+        run: cargo build -p anomaslice-ffi --release
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run .NET P/Invoke & ViewModel integration tests (5200x5200 & 1500+ images)
+        run: dotnet test apps/windows/AnomaSlice.Interop.Tests/AnomaSlice.Interop.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+      - name: Set up Visual Studio MSBuild for Windows App SDK / WinUI 3
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build unpackaged Windows 11 WinUI 3 + Win2D application
+        run: msbuild apps/windows/AnomaSlice.WinUI/AnomaSlice.WinUI.csproj /restore /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64
+
+      - name: Upload Windows 11 Native Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnomaSlice-Native-Windows-x64
+          path: apps/windows/AnomaSlice.WinUI/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/
+          if-no-files-found: error
+
+  build-macos-native:
+    name: macOS Native (${{ matrix.arch }} · Rust + SwiftUI/AppKit)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            rust_target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust stable (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust core & FFI unit tests
+        run: cargo test --workspace
+
+      - name: Build, sign, and smoke-test native SwiftUI + AppKit .app bundle
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: bash apps/macos/build-macos-native.sh
+
+      - name: Upload macOS Native Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnomaSlice-Native-macOS-${{ matrix.arch }}
+          path: dist/AnomaSlice-Native-macOS-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0

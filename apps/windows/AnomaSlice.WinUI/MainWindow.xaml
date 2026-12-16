@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="AnomaSlice.WinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    Title="AnomaSlice — 图片标注与切图">
+
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="RootGrid" KeyDown="RootGrid_KeyDown">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="28" />
+        </Grid.RowDefinitions>
+
+        <!-- Custom Extended Windows 11 Mica Title Bar -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0" Background="Transparent">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE8B9;" FontSize="15" />
+                <TextBlock Text="AnomaSlice" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" />
+                <TextBlock x:Name="SubtitleText" Text="Windows 11 Native · Rust Multi-Core Engine"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Top MenuBar + Mode Switcher + Dataset Recall Bar -->
+        <Border Grid.Row="1"
+                Padding="12,4"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,0,0,1"
+                Background="{ThemeResource LayerFillColorDefaultBrush}">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <MenuBar Grid.Column="0">
+                    <MenuBarItem Title="文件">
+                        <MenuFlyoutItem Text="打开数据集…" Click="OpenDatasetButton_Click">
+                            <MenuFlyoutItem.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="I" />
+                            </MenuFlyoutItem.KeyboardAccelerators>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="导出图片或缺陷裁剪图…" Click="ExportVisualsButton_Click" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Text="保存可编辑标签 / 工程" Click="SaveButton_Click">
+                            <MenuFlyoutItem.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="S" />
+                            </MenuFlyoutItem.KeyboardAccelerators>
+                        </MenuFlyoutItem>
+                    </MenuBarItem>
+                    <MenuBarItem Title="编辑">
+                        <MenuFlyoutItem Text="撤销" Click="UndoButton_Click">
+                            <MenuFlyoutItem.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="Z" />
+                            </MenuFlyoutItem.KeyboardAccelerators>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Text="重做" Click="RedoButton_Click">
+                            <MenuFlyoutItem.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control,Shift" Key="Z" />
+                            </MenuFlyoutItem.KeyboardAccelerators>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Text="缺陷种类与别名…" Click="EditCatalogButton_Click" />
+                    </MenuBarItem>
+                </MenuBar>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="工作模式" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ComboBox x:Name="ModeCombo" SelectedIndex="0" SelectionChanged="ModeCombo_SelectionChanged" Width="132">
+                        <ComboBoxItem Content="框选标注" />
+                        <ComboBoxItem Content="切图分类" />
+                    </ComboBox>
+                </StackPanel>
+
+                <!-- Live Dataset Detection Recall Pill (Comparison Mode) -->
+                <StackPanel x:Name="RecallPanel" Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="10,4">
+                        <TextBlock x:Name="RecallText" FontWeight="SemiBold" FontSize="12.5" />
+                    </Border>
+                    <ComboBox x:Name="RecallRuleCombo" SelectedIndex="0" SelectionChanged="RecallRuleCombo_SelectionChanged" Width="168">
+                        <ComboBoxItem Content="有交集" />
+                        <ComboBoxItem Content="小框覆盖率 ≥ 50%" />
+                    </ComboBox>
+                </StackPanel>
+
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <TextBlock x:Name="PositionLabel"
+                               Text="打开一张图片后，可浏览同目录全部图片"
+                               VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="ExportTopButton" Content="导出图片或缺陷裁剪图…" Click="ExportVisualsButton_Click" IsEnabled="False" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Main 3-Pane Native Workspace -->
+        <Grid Grid.Row="2" Padding="10" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="310" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="RightGalleryColumn" Width="0" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Fluent Inspector Panel -->
+            <Border Grid.Column="0"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14">
+                <Grid>
+                    <!-- Annotation Sidebar -->
+                    <Grid x:Name="AnnotationSidebar" RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="170" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Grid.Row="0" Spacing="8">
+                            <TextBlock Text="人工框选标注" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <Button Content="打开数据集…  (Ctrl+I)" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="OpenDatasetButton_Click" />
+                            <TextBlock x:Name="DatasetSummaryText" Text="尚未打开图片" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="1" Text="数据集图片（UI 虚拟化列表，支持万级图库）" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <!-- Virtualized ListView scales effortlessly to 10,000+ / 100,000+ images -->
+                        <ListView x:Name="ImageListView"
+                                  Grid.Row="2"
+                                  BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                  BorderThickness="1"
+                                  CornerRadius="6"
+                                  SelectionMode="Single"
+                                  SelectionChanged="ImageListView_SelectionChanged">
+                            <ListView.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <ItemsStackPanel />
+                                </ItemsPanelTemplate>
+                            </ListView.ItemsPanel>
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding DisplayName}" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+
+                        <StackPanel Grid.Row="3" Spacing="6">
+                            <Button Content="缺陷种类与别名…" HorizontalAlignment="Stretch" Click="EditCatalogButton_Click" />
+                            <TextBlock x:Name="BoxCountText" Text="可编辑标签（实线）：0" FontWeight="SemiBold" />
+                        </StackPanel>
+
+                        <ListView x:Name="BoxListView"
+                                  Grid.Row="4"
+                                  BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                  BorderThickness="1"
+                                  CornerRadius="6"
+                                  SelectionMode="Single"
+                                  SelectionChanged="BoxListView_SelectionChanged" />
+
+                        <StackPanel Grid.Row="5" Spacing="6">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="适应窗口" HorizontalAlignment="Stretch" Click="FitImageButton_Click" />
+                                <Button Grid.Column="1" Content="删除所选框 (Del)" HorizontalAlignment="Stretch" Click="DeleteBoxButton_Click" />
+                            </Grid>
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="撤回" HorizontalAlignment="Stretch" Click="UndoButton_Click" />
+                                <Button Grid.Column="1" Content="重做" HorizontalAlignment="Stretch" Click="RedoButton_Click" />
+                                <Button Grid.Column="2" Content="清空本图" HorizontalAlignment="Stretch" Click="ClearBoxesButton_Click" />
+                            </Grid>
+                            <Button x:Name="SaveXmlButton" Content="保存可编辑标签  (Ctrl+S)" HorizontalAlignment="Stretch" Click="SaveButton_Click" />
+                        </StackPanel>
+
+                        <Grid Grid.Row="6" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" Content="上一张  (A)" HorizontalAlignment="Stretch" Click="PrevImageButton_Click" />
+                            <Button Grid.Column="1" Content="下一张  (D)" HorizontalAlignment="Stretch" Click="NextImageButton_Click" />
+                        </Grid>
+                    </Grid>
+
+                    <!-- Patch Slicing Sidebar -->
+                    <ScrollViewer x:Name="SlicingSidebar" Visibility="Collapsed">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="切图分类参数" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <Grid ColumnSpacing="8" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <NumberBox x:Name="PatchWBox" Grid.Column="0" Header="Patch 宽" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
+                                <NumberBox x:Name="PatchHBox" Grid.Column="1" Header="Patch 高" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <NumberBox x:Name="StrideBox" Grid.Column="0" Header="检视步长" Value="128" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
+                                <NumberBox x:Name="ThresholdBox" Grid.Column="1" Header="缺陷面积阈值(%)" Value="1" Minimum="0" Maximum="100" ValueChanged="SliceParam_ValueChanged" />
+                            </Grid>
+                            <Slider x:Name="MaskOpacitySlider" Header="掩膜透明度" Minimum="0" Maximum="100" Value="50" ValueChanged="MaskOpacitySlider_ValueChanged" />
+                            <TextBlock x:Name="CellProgressText" Text="单元进度：-/-" FontWeight="SemiBold" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="无缺陷" HorizontalAlignment="Stretch" Click="MarkNormalCell_Click" />
+                                <Button Grid.Column="1" Content="有缺陷" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="MarkDefectCell_Click" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="清除掩膜" HorizontalAlignment="Stretch" Click="ClearMask_Click" />
+                                <Button x:Name="RunSliceButton" Grid.Column="1" Content="并行切分导出" HorizontalAlignment="Stretch" Click="RunSlice_Click" />
+                            </Grid>
+                            <ProgressBar x:Name="SliceProgressBar" Minimum="0" Maximum="100" Value="0" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="上一张  (A)" HorizontalAlignment="Stretch" Click="PrevImageButton_Click" />
+                                <Button Grid.Column="1" Content="下一张  (D)" HorizontalAlignment="Stretch" Click="NextImageButton_Click" />
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <!-- Center Hardware-Accelerated Win2D (Direct2D GPU) Canvas -->
+            <Border Grid.Column="1"
+                    Background="#101318"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    ClipToBounds="True">
+                <Grid x:Name="CanvasHost"
+                      SizeChanged="CanvasHost_SizeChanged"
+                      PointerPressed="CanvasHost_PointerPressed"
+                      PointerMoved="CanvasHost_PointerMoved"
+                      PointerReleased="CanvasHost_PointerReleased"
+                      PointerWheelChanged="CanvasHost_PointerWheelChanged"
+                      DoubleTapped="CanvasHost_DoubleTapped">
+                    <canvas:CanvasControl x:Name="GpuCanvas" Draw="GpuCanvas_Draw" ClearColor="#101318" />
+
+                    <!-- Inline Floating Label / Alias Auto-Confirm Input -->
+                    <Canvas>
+                        <TextBox x:Name="InlineLabelEditor"
+                                 Width="260"
+                                 PlaceholderText="输入别名自动确认 · 自由文本按 Enter"
+                                 Visibility="Collapsed"
+                                 TextChanged="InlineLabelEditor_TextChanged"
+                                 KeyDown="InlineLabelEditor_KeyDown" />
+                    </Canvas>
+                </Grid>
+            </Border>
+
+            <!-- Right Classified Patch Gallery (Slicing Mode) -->
+            <Border x:Name="PatchGalleryPane"
+                    Grid.Column="2"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="切图导出结果" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <ListView x:Name="SlicedFilesList" Grid.Row="1" />
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Bottom Native Status Bar -->
+        <Border Grid.Row="3"
+                Padding="14,0"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText" Text="就绪" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock x:Name="ResolutionInfoText" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -3,6 +3,15 @@ dist/
 **/__pycache__/
 .DS_Store
 
+# Rust / .NET / Swift native build outputs
+target/
+apps/windows/**/bin/
+apps/windows/**/obj/
+apps/macos/.build/
+apps/macos/.rust-lib/
+apps/macos/DerivedData/
+*.user
+
 # Local development environment and machine-specific launcher
 environment.local.yml
 requirements-local.lock.txt
