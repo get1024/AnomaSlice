@@ -9,7 +9,7 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="RootGrid" KeyDown="RootGrid_KeyDown" SizeChanged="Workspace_SizeChanged">
+    <Grid x:Name="RootGrid" PreviewKeyDown="RootGrid_PreviewKeyDown" KeyDown="RootGrid_KeyDown" SizeChanged="Workspace_SizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="36" />
             <RowDefinition Height="Auto" />
@@ -279,11 +279,15 @@
 
                 <Grid Grid.Row="3" Margin="0,10">
                     <Button x:Name="DeleteButton" Content="删除所选框" ToolTipService.ToolTip="删除选中标注框 (Del)" Click="DeleteBoxButton_Click" />
-                    <Button x:Name="ClearButton" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0"
+                    <TextBlock x:Name="ClearHint" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Text="连按两次 C 清空本图" Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               ToolTipService.ToolTip="500 毫秒内连按两次 C 清空本图标注，可按 Ctrl+Z 撤销" />
+                    <Button x:Name="ClearButton" Visibility="Collapsed" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0"
                             Foreground="{ThemeResource SystemFillColorCriticalBrush}" Padding="6,4" Click="ClearButton_Click">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <SymbolIcon Symbol="Delete" />
-                            <TextBlock x:Name="ClearText" Text="清空本图标注…" />
+                            <TextBlock Text="清空本图掩膜…" />
                         </StackPanel>
                     </Button>
                 </Grid>

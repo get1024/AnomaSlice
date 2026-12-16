@@ -81,6 +81,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_mode != value)
             {
+                CancelClearShortcut();
                 _mode = value;
                 if (value == WorkMode.PatchSlicing) RefreshGridInfo();
                 OnPropertyChanged();
@@ -105,7 +106,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     public string CurrentImagePath
     {
         get => _currentImagePath;
-        private set { _currentImagePath = value; OnPropertyChanged(); }
+        private set { CancelClearShortcut(); _currentImagePath = value; OnPropertyChanged(); }
     }
 
     public ulong ImageWidth
@@ -417,6 +418,26 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         OnBoxesMutated();
     }
 
+    private long? _firstClearPress;
+
+    public void CancelClearShortcut() => _firstClearPress = null;
+
+    public bool PressClearShortcut(long nowMs, bool isRepeat)
+    {
+        var first = _firstClearPress;
+        CancelClearShortcut();
+        if (isRepeat || Mode != WorkMode.BoundingBoxAnnotation || CurrentIndex < 0 || GtBoxes.Count == 0)
+            return false;
+
+        if (first.HasValue && nowMs - first.Value is >= 0 and <= 500)
+        {
+            ClearAllBoxes();
+            return true;
+        }
+        _firstClearPress = nowMs;
+        return false;
+    }
+
     public void ClearAllBoxes()
     {
         if (GtBoxes.Count == 0)
@@ -590,6 +611,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
 
     private void OnBoxesMutated()
     {
+        CancelClearShortcut();
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(CanRedo));
         BoxesDirty = true;

@@ -239,7 +239,13 @@ struct MainWorkspaceView: View {
                         .disabled(store.selectedBoxIndex == nil).help("删除选中标注框 (Delete)")
                 }
                 Spacer(minLength: 0)
-                clearButton
+                if store.mode == .annotation {
+                    Text("连按两次 C 清空本图")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help("500 毫秒内连按两次 C 清空本图标注，可按 ⌘Z 撤销")
+                } else {
+                    clearMaskButton
+                }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             Rail(.footer) {
@@ -259,26 +265,18 @@ struct MainWorkspaceView: View {
         }
     }
 
-    private var clearButton: some View {
-        let boxes = store.mode == .annotation
-        let action = boxes ? "清空本图标注" : "清空本图掩膜"
-        return Button(role: .destructive) { confirmingClear = true } label: {
-            Label(action + "…", systemImage: "trash")
+    private var clearMaskButton: some View {
+        Button(role: .destructive) { confirmingClear = true } label: {
+            Label("清空本图掩膜…", systemImage: "trash")
         }
         .buttonStyle(.borderless)
         .tint(.red)
-        .disabled(boxes ? store.gtBoxes.isEmpty : !store.canClearMask)
-        .alert(action + "？", isPresented: $confirmingClear) {
+        .disabled(!store.canClearMask)
+        .alert("清空本图掩膜？", isPresented: $confirmingClear) {
             Button("取消", role: .cancel) {}
-            Button(action, role: .destructive) {
-                if boxes { store.clearAllBoxes() } else { store.clearMask() }
-            }
+            Button("清空本图掩膜", role: .destructive) { store.clearMask() }
         } message: {
-            if boxes {
-                Text("将移除本图的 \(store.gtBoxes.count) 个可编辑标注框，不影响只读对照。保存或切换图片时将删除已有标签文件，切换图片前可撤销。")
-            } else {
-                Text("将移除本图的掩膜，不影响标注框或已导出的切片。可以撤销。")
-            }
+            Text("将移除本图的掩膜，不影响标注框或已导出的切片。可以撤销。")
         }
     }
 

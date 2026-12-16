@@ -28,6 +28,8 @@ public struct InteractiveAnnotationCanvas: NSViewRepresentable {
 public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     weak var store: WorkspaceStore?
 
+    private var clearShortcut = ClearShortcut()
+    private var inputMonitor: Any?
     private var lastLoadedPath: String = ""
     private var lastFitToken: UUID = UUID()
     private var zoom: CGFloat = 1.0
@@ -73,9 +75,48 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         addSubview(inlineField)
     }
 
+    // Lists and toolbar controls can hold focus after opening or switching images.
+    // Monitor only this workspace window and leave all text editing to AppKit.
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        clearShortcut.cancel()
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
+        guard window != nil else { return }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            guard let self else { return event }
+            return self.handleClearShortcut(event)
+        }
+    }
+
+    private func handleClearShortcut(_ event: NSEvent) -> NSEvent? {
+        guard event.type == .keyDown, let window, event.window === window, window.isKeyWindow,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              !(window.firstResponder is NSText), !(window.firstResponder is NSTextField),
+              inlineField.isHidden, dragStartScene == nil, panLastScreen == nil,
+              let store, store.mode == .annotation, !store.openingDataset,
+              !store.showingDatasetSheet, !store.showingCatalogSheet,
+              store.overviewCGImage != nil, !store.gtBoxes.isEmpty,
+              event.modifierFlags.intersection([.command, .option, .control, .shift, .function]).isEmpty,
+              event.charactersIgnoringModifiers?.lowercased() == "c" else {
+            clearShortcut.cancel()
+            return event
+        }
+        if clearShortcut.press(path: store.currentImagePath, at: event.timestamp, isRepeat: event.isARepeat) {
+            store.clearAllBoxes()
+        }
+        return nil
+    }
+
     func syncWithStore() {
         guard let store = store else { return }
+        if store.mode != .annotation || store.openingDataset || store.gtBoxes.isEmpty {
+            clearShortcut.cancel()
+        }
         if store.currentImagePath != lastLoadedPath || store.fitTrigger != lastFitToken {
+            clearShortcut.cancel()
             lastLoadedPath = store.currentImagePath
             lastFitToken = store.fitTrigger
             deepZoomTile = nil

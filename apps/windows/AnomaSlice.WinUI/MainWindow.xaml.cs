@@ -54,6 +54,9 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        Activated += (_, _) => _vm.CancelClearShortcut();
+        RootGrid.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => _vm.CancelClearShortcut()), true);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1460, 920));
 
         _aliasTimer = DispatcherQueue.CreateTimer();
@@ -154,7 +157,9 @@ public sealed partial class MainWindow : Window
         RedoMenu.IsEnabled = RedoButton.IsEnabled = _vm.CanRedo;
         DeleteButton.IsEnabled = _vm.SelectedBoxIndex.HasValue;
         RunSliceButton.IsEnabled = hasData && !_slicing;
-        ClearButton.IsEnabled = slicing ? _vm.CanClearMask : _vm.GtBoxes.Count > 0;
+        ClearButton.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
+        ClearButton.IsEnabled = _vm.CanClearMask;
+        ClearHint.Visibility = slicing ? Visibility.Collapsed : Visibility.Visible;
         NormalButton.IsEnabled = DefectButton.IsEnabled = hasData && _vm.CurrentCellIndex < _vm.TotalCells;
         BoxCountText.Text = slicing ? "切图参数" : $"标注框 · {_vm.GtBoxes.Count}";
         EmptyBoxes.Visibility = _vm.GtBoxes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -789,6 +794,27 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        static bool Down(VirtualKey key) =>
+            (InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+        if (e.Key != VirtualKey.C || _vm.Mode != WorkMode.BoundingBoxAnnotation ||
+            _openingDataset || _isDrawingBox || _isPanning || _overviewBitmap == null ||
+            InlineLabelEditor.Visibility == Visibility.Visible ||
+            FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox or RichEditBox or PasswordBox ||
+            Down(VirtualKey.Control) || Down(VirtualKey.Menu) || Down(VirtualKey.Shift) ||
+            Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows))
+        {
+            _vm.CancelClearShortcut();
+            return;
+        }
+
+        e.Handled = true;
+        if (_vm.PressClearShortcut(Environment.TickCount64, e.KeyStatus.WasKeyDown || e.KeyStatus.RepeatCount > 1))
+            RefreshBoxListUi();
+    }
+
     private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_openingDataset || InlineLabelEditor.Visibility == Visibility.Visible ||
@@ -1082,7 +1108,6 @@ public sealed partial class MainWindow : Window
         SlicingSidebar.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
         CatalogButton.Visibility = DeleteButton.Visibility = SaveXmlButton.Visibility = AnnotationSidebar.Visibility;
         RunSliceButton.Visibility = SlicingSidebar.Visibility;
-        ClearText.Text = slicing ? "清空本图掩膜…" : "清空本图标注…";
         InspectorToggle.IsChecked = true;
         PaneToggle_Click(InspectorToggle, e);
         RecallPanel.Visibility = !slicing && _vm.HasComparison ? Visibility.Visible : Visibility.Collapsed;
@@ -1124,34 +1149,22 @@ public sealed partial class MainWindow : Window
 
     private async void ClearButton_Click(object sender, RoutedEventArgs e)
     {
-        var boxes = _vm.Mode == WorkMode.BoundingBoxAnnotation;
-        if (_openingDataset || (boxes ? _vm.GtBoxes.Count == 0 : !_vm.CanClearMask)) return;
+        if (_openingDataset || !_vm.CanClearMask) return;
         var image = _vm.CurrentImagePath;
-        var action = boxes ? "清空本图标注" : "清空本图掩膜";
         var dlg = new ContentDialog
         {
-            Title = action + "？",
-            Content = boxes
-                ? $"将移除本图的 {_vm.GtBoxes.Count} 个可编辑标注框，不影响只读对照。保存或切换图片时将删除已有标签文件，切换图片前可撤销。"
-                : "将移除本图的掩膜，不影响标注框或已导出的切片。可以撤销。",
-            PrimaryButtonText = action,
+            Title = "清空本图掩膜？",
+            Content = "将移除本图的掩膜，不影响标注框或已导出的切片。可以撤销。",
+            PrimaryButtonText = "清空本图掩膜",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = RootGrid.XamlRoot
         };
-        if (await dlg.ShowAsync() != ContentDialogResult.Primary || image != _vm.CurrentImagePath) return;
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary || image != _vm.CurrentImagePath || !_vm.CanClearMask) return;
         CancelInlineEditor();
-        if (boxes)
-        {
-            _vm.ClearAllBoxes();
-            RefreshBoxListUi();
-        }
-        else
-        {
-            _vm.ClearMask();
-            RefreshMaskTexture();
-            GpuCanvas.Invalidate();
-        }
+        _vm.ClearMask();
+        RefreshMaskTexture();
+        GpuCanvas.Invalidate();
     }
 
     private void UndoButton_Click(object sender, RoutedEventArgs e)

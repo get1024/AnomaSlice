@@ -31,7 +31,20 @@ public sealed class WorkspaceActionsTests
             Assert.False(vm.CanUndo);
             Assert.False(vm.CanRedo);
             vm.AddBox(0, 0, 1, 1, "2");
-            vm.ClearAllBoxes();
+            Assert.False(vm.PressClearShortcut(100, false));
+            Assert.False(vm.PressClearShortcut(200, true)); // holding C
+            Assert.False(vm.PressClearShortcut(240, false));
+            Assert.False(vm.PressClearShortcut(741, false)); // expired
+            vm.CancelClearShortcut(); // different key or input focus
+            Assert.False(vm.PressClearShortcut(750, false));
+            vm.Mode = WorkMode.PatchSlicing;
+            Assert.False(vm.PressClearShortcut(800, false));
+            vm.Mode = WorkMode.BoundingBoxAnnotation;
+            Assert.False(vm.PressClearShortcut(900, false));
+            Assert.Single(vm.GtBoxes);
+            Assert.True(vm.PressClearShortcut(1400, false));
+            Assert.True(vm.BoxesDirty);
+            Assert.False(vm.PressClearShortcut(1410, false));
             Assert.Empty(vm.GtBoxes);
             Assert.True(vm.CanUndo);
             Assert.False(vm.CanRedo);

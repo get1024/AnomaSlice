@@ -100,6 +100,12 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
+      - name: Test double-C shortcut timing and cancellation
+        run: |
+          swiftc apps/macos/Sources/AnomaSliceMac/ClearShortcut.swift \
+            apps/macos/Tests/ClearShortcutTests.swift -o "$RUNNER_TEMP/anomaslice-clear-tests"
+          "$RUNNER_TEMP/anomaslice-clear-tests"
+
       - name: Test native update version and release link handling
         run: |
           swiftc -swift-version 5 apps/macos/Sources/AnomaSliceMac/ReleaseUpdateService.swift \
