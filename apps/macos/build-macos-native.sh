@@ -26,6 +26,7 @@ cargo build -p anomaslice-ffi --release --target "$rust_target"
 rust_lib_dir="$repo_root/apps/macos/.rust-lib"
 mkdir -p "$rust_lib_dir"
 cp -f "$repo_root/target/$rust_target/release/libanomaslice_ffi.a" "$rust_lib_dir/libanomaslice_ffi.a"
+cp -f "$repo_root/crates/anomaslice-ffi/include/anomaslice_ffi.h" "$repo_root/apps/macos/Sources/CAnomaSliceFFI/include/anomaslice_ffi.h"
 
 echo "2/4 Building native SwiftUI + AppKit executable ($arch)..."
 pushd "$repo_root/apps/macos" >/dev/null

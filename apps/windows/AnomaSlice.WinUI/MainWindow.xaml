@@ -265,8 +265,7 @@
                     Background="#101318"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
-                    CornerRadius="8"
-                    ClipToBounds="True">
+                    CornerRadius="8">
                 <Grid x:Name="CanvasHost"
                       SizeChanged="CanvasHost_SizeChanged"
                       PointerPressed="CanvasHost_PointerPressed"

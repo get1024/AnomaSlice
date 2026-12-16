@@ -626,8 +626,8 @@ public sealed partial class MainWindow : Window
         var screenPos = SceneToScreen(new Point(target.Value.X, target.Value.Y));
         var x = Math.Clamp(screenPos.X, 8, Math.Max(8, CanvasHost.ActualWidth - 268));
         var y = Math.Clamp(screenPos.Y - 40, 8, Math.Max(8, CanvasHost.ActualHeight - 44));
-        Canvas.SetLeft(InlineLabelEditor, x);
-        Canvas.SetTop(InlineLabelEditor, y);
+        Microsoft.UI.Xaml.Controls.Canvas.SetLeft(InlineLabelEditor, x);
+        Microsoft.UI.Xaml.Controls.Canvas.SetTop(InlineLabelEditor, y);
     }
 
     private void CancelInlineEditor()

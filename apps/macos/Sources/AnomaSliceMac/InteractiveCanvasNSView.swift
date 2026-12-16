@@ -45,7 +45,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     private var renamingIndex: Int?
 
     private let inlineField = NSTextField()
-    private var aliasDebounceWorkItem: DispatchWorkItem?
+    private var aliasDebounceTask: Task<Void, Never>?
 
     override public var isFlipped: Bool { true }
     override public var acceptsFirstResponder: Bool { true }
@@ -332,7 +332,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     // MARK: - Inline Alias Auto-Confirm Editor
 
     private func openInlineEditor(text: String) {
-        aliasDebounceWorkItem?.cancel()
+        aliasDebounceTask?.cancel()
         inlineField.stringValue = text
         inlineField.isHidden = false
         positionInlineField()
@@ -355,7 +355,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     }
 
     private func cancelInlineEditor() {
-        aliasDebounceWorkItem?.cancel()
+        aliasDebounceTask?.cancel()
         pendingRectScene = nil
         renamingIndex = nil
         inlineField.isHidden = true
@@ -364,7 +364,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     }
 
     private func commitInlineEditor() {
-        aliasDebounceWorkItem?.cancel()
+        aliasDebounceTask?.cancel()
         guard let store = store else { return }
         let raw = inlineField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
@@ -382,17 +382,17 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     }
 
     public func controlTextDidChange(_ obj: Notification) {
-        aliasDebounceWorkItem?.cancel()
+        aliasDebounceTask?.cancel()
         guard let store = store else { return }
         switch store.inspectTypedToken(inlineField.stringValue) {
         case .confirmNow:
             commitInlineEditor()
         case .debounce800ms:
-            let item = DispatchWorkItem { [weak self] in
+            aliasDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                guard !Task.isCancelled else { return }
                 self?.commitInlineEditor()
             }
-            aliasDebounceWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)
         case .waitEnter:
             break
         }
