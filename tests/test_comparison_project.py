@@ -5,7 +5,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-import xml.etree.ElementTree as ET
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -57,5 +56,5 @@ class ComparisonProjectTests(unittest.TestCase):
         window.canvas.select_annotation(0)
         window.canvas.delete_selected_annotation()
         window._on_save_current()
-        self.assertEqual(ET.parse(gt).findtext("Count"), "0")
+        self.assertFalse(gt.exists())
         self.assertEqual(prediction.read_bytes(), prediction_bytes)

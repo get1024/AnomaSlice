@@ -266,6 +266,10 @@ class MainWindow(QMainWindow):
         self.delete_box_button = QPushButton(f"删除所选框  ({delete_key})")
         self.delete_box_button.clicked.connect(self.canvas.delete_selected_annotation)
         layout.addWidget(self.delete_box_button)
+        self.clear_boxes_button = QPushButton("清除当前图标签")
+        self.clear_boxes_button.setToolTip("清空当前图片的全部可编辑标签（可按撤销恢复，保存或切图后删除对应标签文件）")
+        self.clear_boxes_button.clicked.connect(self.canvas.clear_annotations)
+        layout.addWidget(self.clear_boxes_button)
         undo_row = QHBoxLayout()
         undo = QPushButton("撤回")
         undo.clicked.connect(self._undo_current)
@@ -399,20 +403,30 @@ class MainWindow(QMainWindow):
             return
         self._boxes_dirty = boxes != self._xml_document.boxes
         self._show_boxes(boxes)
-        self.annotation_save_label.setText("有未保存的标签修改。" if self._boxes_dirty else self._xml_status())
+        if self._boxes_dirty:
+            if not boxes and self._xml_document.exists:
+                text = f"当前无标签，保存或切图后将删除 {self._xml_document.path.name}。"
+            else:
+                text = "有未保存的标签修改。"
+            self.annotation_save_label.setText(text)
+        else:
+            self.annotation_save_label.setText(self._xml_status())
 
     def _xml_status(self):
         doc = self._xml_document
         if doc.exists:
+            if not doc.boxes:
+                return f"当前无标签，保存后将删除 {doc.path.name}"
             return f"可编辑标签 · {doc.path.name}"
         if doc.boxes:
             return f"已载入旧标注，保存后生成 {doc.path.suffix.upper().lstrip('.')}。"
-        return f"保存后新建可编辑标签 · {doc.path.name}"
+        return f"当前无标签（有框后保存为 {doc.path.name}）"
 
     def _save_xml(self):
         doc = self._xml_document
         if doc is None:
             return True
+        was_existing = doc.exists
         try:
             image = Path(self._current_image_path).resolve()
             target = (self._comparison.resolve(image).gt if self._comparison
@@ -424,9 +438,25 @@ class MainWindow(QMainWindow):
             self.annotation_save_label.setText(f"标签保存失败：{error}")
             QMessageBox.warning(self, "标签尚未保存", str(error))
             return False
+        if self._comparison:
+            if doc.exists:
+                self._comparison.mark_gt_saved(doc.path)
+            else:
+                self._comparison.mark_gt_deleted(doc.path)
+        elif image in self._image_entries:
+            entry = self._image_entries[image]
+            self._image_entries[image] = (
+                ImageEntry(entry.image, xml=doc.path) if doc.exists
+                else ImageEntry(entry.image, default_target=doc.path)
+            )
         self._boxes_dirty = False
         self.save_xml_button.setEnabled(False)
-        self.annotation_save_label.setText(f"可编辑标签已保存，当前 {len(doc.boxes)} 个框。")
+        if not doc.exists:
+            message = (f"当前无标签，已删除 {doc.path.name}。" if was_existing
+                       else "当前无标签，未创建标签文件。")
+        else:
+            message = f"可编辑标签已保存，当前 {len(doc.boxes)} 个框。"
+        self.annotation_save_label.setText(message)
         return True
 
     def _settle_xml_changes(self, *, protect_current=False, autosave=False):
@@ -441,8 +471,11 @@ class MainWindow(QMainWindow):
         elif autosave:
             return self._save_xml()
         else:
+            prompt = (f"当前无标签，删除 {self._xml_document.path.name}？"
+                      if not self.canvas.get_annotations() and self._xml_document.exists
+                      else f"将当前修改写入 {self._xml_document.path.name}？")
             answer = QMessageBox.question(
-                self, "保存标注修改", f"将当前修改写入 {self._xml_document.path.name}？",
+                self, "保存标注修改", prompt,
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save,
             )
         if answer == QMessageBox.Save:
@@ -751,7 +784,8 @@ class MainWindow(QMainWindow):
         self._sync_review_selection(self.canvas.selected_annotation)
         self.box_count_label.setText(f"可编辑标签（实线）：{len(boxes)}")
         doc = self._xml_document
-        self.save_xml_button.setEnabled(doc is not None and (self._boxes_dirty or not doc.exists))
+        self.clear_boxes_button.setEnabled(doc is not None and bool(boxes))
+        self.save_xml_button.setEnabled(doc is not None and (self._boxes_dirty or bool(boxes) != doc.exists))
         if self._comparison and doc is not None and self._prediction_boxes is not None:
             self.dataset_recall.update_image(self._current_image_path, boxes, self._prediction_boxes)
 

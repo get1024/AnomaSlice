@@ -73,18 +73,22 @@ class YoloTxtUnitTests(unittest.TestCase):
             "0 0.964204 0.943299 0.071593 0.113402 0.8750\r\n",
         )
 
-        # Deleting all boxes writes empty content; undoing restores the exact original lines, CRLF, and BOM.
+        # Deleting all boxes removes the file; undoing restores the exact original lines, CRLF, and BOM.
         doc.save([], catalog=self.catalog)
-        self.assertEqual(path.read_bytes(), b"\xef\xbb\xbf")
+        self.assertFalse(path.exists())
+        self.assertFalse(doc.exists)
+        self.assertEqual(doc.boxes, [])
         doc.save(original, catalog=self.catalog)
         self.assertEqual(path.read_bytes(), raw)
 
-        # Existing 0-byte file is valid with 0 boxes.
+        # Existing 0-byte file opens with 0 boxes and is deleted when explicitly saved with 0 boxes.
         empty = self.root / "empty.txt"
         empty.write_bytes(b"")
         empty_doc = AnnotationXml.open_path(empty, image_size=(1024, 1024), catalog=self.catalog)
         self.assertTrue(empty_doc.exists)
         self.assertEqual(empty_doc.boxes, [])
+        empty_doc.save([], catalog=self.catalog)
+        self.assertFalse(empty.exists())
 
     def test_metadata_classes_txt_and_all_yaml_formats(self):
         # Block mapping dataset.yaml at YOLO root
@@ -395,6 +399,39 @@ class YoloWorkflowWindowTests(unittest.TestCase):
         self.assertEqual(self.window._xml_document.path, gt_dir / "图1.txt")
         self.assertEqual(len(self.window.canvas.get_annotations()), 1)
         self.assertEqual(len(self.window._prediction_boxes), 1)
+
+        # Clearing all GT boxes in comparison mode deletes the GT TXT file while preserving read-only predictions.
+        self.window.clear_boxes_button.click()
+        self.window._on_next_image()
+        self.assertFalse((gt_dir / "图1.txt").exists())
+        self.assertEqual((pred1.read_bytes(), pred2.read_bytes()), pred_before)
+        self.window._on_prev_image()
+        self.assertFalse(self.window._annotation_load_error)
+        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertEqual(len(self.window._prediction_boxes), 1)
+
+    def test_clear_single_bound_gt_file_and_navigate_back_without_error(self):
+        images = self.root / "bound_imgs"
+        gt_dir = self.root / "bound_gt"
+        pred_dir = self.root / "bound_pred"
+        for folder in (images, gt_dir, pred_dir):
+            folder.mkdir()
+        img1 = _save_image(images / "a.bmp", 100, 100)
+        _save_image(images / "b.bmp", 100, 100)
+        bound_gt = gt_dir / "custom.txt"
+        bound_gt.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        pred1 = pred_dir / "a.txt"
+        pred1.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+
+        self.window._open_source(images, img1, comparison_sources=(bound_gt, pred_dir))
+        self.window.clear_boxes_button.click()
+        self.window._on_next_image()
+        self.assertFalse(bound_gt.exists())
+        self.window._on_prev_image()
+        self.assertFalse(self.window._annotation_load_error)
+        self.assertTrue(self.window.canvas.isEnabled())
+        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertEqual(self.window._comparison.source_paths_for(img1), (gt_dir, pred_dir))
 
 
 if __name__ == "__main__":

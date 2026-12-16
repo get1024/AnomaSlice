@@ -204,6 +204,29 @@ class BoxCanvasTests(unittest.TestCase):
         self.canvas.annotation_undo()
         self.assertEqual(len(self.canvas.get_annotations()), 1)
 
+    def test_clear_annotations_cancels_draft_preserves_predictions_and_supports_undo(self):
+        boxes = [
+            {"label": "划痕", "bbox": [10, 10, 40, 30]},
+            {"label": "污渍", "bbox": [80, 20, 50, 40]},
+        ]
+        preds = [{"label": "对照框", "bbox": [200, 50, 30, 30]}]
+        self.canvas.set_annotations(boxes)
+        self.canvas.set_predictions(preds)
+        self.drag((300, 100), (360, 150))
+        self.assertTrue(self.canvas.has_pending_annotation())
+        self.canvas.clear_annotations()
+        self.assertFalse(self.canvas.has_pending_annotation())
+        self.assertEqual(self.canvas.get_annotations(), [])
+        self.assertEqual(len(self.canvas._prediction_items), 2)
+        self.canvas.annotation_undo()
+        self.assertEqual(self.canvas.get_annotations(), boxes)
+        self.canvas.annotation_redo()
+        self.assertEqual(self.canvas.get_annotations(), [])
+        # Clearing when already empty is a no-op and does not pollute undo history.
+        self.changes.clear()
+        self.canvas.clear_annotations()
+        self.assertEqual(self.changes, [])
+
     def test_prediction_overlay_is_visible_but_only_gt_can_be_edited(self):
         gt = [{"label": "GT", "bbox": [100, 100, 100, 80]}]
         predictions = [

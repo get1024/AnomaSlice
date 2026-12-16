@@ -179,6 +179,7 @@ class ComparisonSources:
         self._by_stem = defaultdict(list)
         self._by_location = defaultdict(list)
         self._stems_in_dir = defaultdict(set)
+        self._deleted_bound_gt = False
         for img in self._images:
             stem = img.stem.casefold()
             self._by_stem[stem].append(img)
@@ -193,7 +194,8 @@ class ComparisonSources:
         def source_path(source):
             if source is None:
                 return None
-            if source.bound_file and image == self.selected_image:
+            if (source.bound_file and image == self.selected_image
+                    and not (source is self._gt and self._deleted_bound_gt)):
                 return source.bound_file
             return source.directory
 
@@ -250,9 +252,18 @@ class ComparisonSources:
         self._check_file_binding(image, (path,))
         return {layer: path}
 
+    def mark_gt_deleted(self, path):
+        if self._gt and self._gt.bound_file and same_xml_path(path, self._gt.bound_file):
+            self._deleted_bound_gt = True
+
+    def mark_gt_saved(self, path):
+        if self._gt and self._gt.bound_file and same_xml_path(path, self._gt.bound_file):
+            self._deleted_bound_gt = False
+
     def _explicit_path(self, source, image, lookup):
         path = _one_match(self._explicit_candidates(source, image, lookup))
-        if source is self._gt and image == self.selected_image and source.bound_file and not path.is_file():
+        if (source is self._gt and image == self.selected_image and source.bound_file
+                and not path.is_file() and not self._deleted_bound_gt):
             raise ValueError(f"指定的可编辑标签文件已移动，请重新选择：{path}")
         return path
 

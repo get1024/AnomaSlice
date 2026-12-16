@@ -94,7 +94,7 @@ class AppWorkflowTests(unittest.TestCase):
         self.assertFalse(self.window.canvas.has_pending_annotation())
         self.window._undo_current()
         self.window._on_save_current()
-        self.assertEqual(ET.parse(self.xml_path()).findtext("Count"), "0")
+        self.assertFalse(self.xml_path().exists())
         self.window._redo_current()
         self.window._on_next_image()
         self.assertEqual(ET.parse(self.xml_path()).findtext("Count"), "1")
@@ -453,18 +453,57 @@ class AppWorkflowTests(unittest.TestCase):
         self.assertEqual(self.window.canvas.get_annotations(), [])
         self.assertFalse(self.xml_path().exists())
 
+    def test_clear_all_button_deletes_xml_on_save_or_navigation_and_allows_undo_restore(self):
+        self.assertFalse(self.window.clear_boxes_button.isEnabled())
+        self.assertFalse(self.window.save_xml_button.isEnabled())
+        self.commit("掉漆")
+        self.commit("划痕")
+        self.window._on_save_current()
+        self.assertTrue(self.xml_path().exists())
+        self.assertTrue(self.window.clear_boxes_button.isEnabled())
+
+        # One-click clear all labels and autosave by moving to the next image deletes the XML file.
+        self.window.clear_boxes_button.click()
+        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertFalse(self.window.clear_boxes_button.isEnabled())
+        self.assertTrue(self.window.save_xml_button.isEnabled())
+        self.assertTrue(self.xml_path().exists())
+        self.window._on_next_image()
+        self.assertFalse(self.xml_path().exists())
+
+        # Navigating back to the now-unlabeled image succeeds cleanly without missing-file errors.
+        self.window._on_prev_image()
+        self.assertFalse(self.window._annotation_load_error)
+        self.assertTrue(self.window.canvas.isEnabled())
+        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertFalse(self.window.save_xml_button.isEnabled())
+
+        # Explicit save with 0 boxes does not create an empty XML file.
+        self.window._on_save_current()
+        self.assertFalse(self.xml_path().exists())
+
+        # Pre-existing empty XML on disk is deleted when explicitly saved.
+        self.xml_path().parent.mkdir(parents=True, exist_ok=True)
+        self.xml_path().write_text("<DefectDetection><Count>0</Count><Detections/></DefectDetection>", encoding="utf-8")
+        self.window._open_dataset_path(Path(self.images[0]))
+        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertTrue(self.window.save_xml_button.isEnabled())
+        self.window._on_save_current()
+        self.assertFalse(self.xml_path().exists())
+
     def test_legacy_boxes_import_once_and_existing_xml_takes_precedence(self):
         boxes = [{"label": "旧标签", "bbox": [1, 2, 10, 12]}]
         legacy = Path(self.window.annotation_store.save(self.images[0], 320, 240, boxes, []))
         data = legacy.read_bytes()
         self.window._load_current_image()
         self.assertEqual(self.window.canvas.get_annotations(), boxes)
+        self.commit("新标签")
         self.window._on_save_current()
         self.window.canvas.select_annotation(0)
         self.window.canvas.delete_selected_annotation()
         self.window._on_save_current()
         self.window._load_current_image()
-        self.assertEqual(self.window.canvas.get_annotations(), [])
+        self.assertEqual([box["label"] for box in self.window.canvas.get_annotations()], ["新标签"])
         self.assertEqual(data, legacy.read_bytes())
 
     def test_slice_export_still_classifies_using_mask_fraction(self):

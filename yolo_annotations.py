@@ -9,7 +9,7 @@ import re
 
 from PySide6.QtGui import QImage, QImageReader
 
-from xml_annotations import AnnotationXml, write_annotation_bytes, xml_io_lock
+from xml_annotations import AnnotationXml, delete_annotation_file, write_annotation_bytes, xml_io_lock
 
 
 _INT_TOKEN = re.compile(r"\d+")
@@ -370,6 +370,11 @@ class AnnotationTxt:
         return self._source is not None
 
     def save(self, boxes, *, catalog=None):
+        if not boxes:
+            delete_annotation_file(self.path, self._source, kind="TXT 标签")
+            self._source = None
+            self.boxes = []
+            return
         if self.exists and boxes == self.boxes:
             return
         active_catalog = catalog if catalog is not None else self._catalog

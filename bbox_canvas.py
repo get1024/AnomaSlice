@@ -474,6 +474,17 @@ class BoxCanvasMixin:
         self._render_annotations()
         self.annotations_changed(self.get_annotations())
 
+    def clear_annotations(self):
+        if self.has_pending_annotation():
+            self.cancel_pending_annotation()
+        if not self._annotations:
+            return
+        self._push_annotation_undo()
+        self._annotations = []
+        self._selected_annotation = None
+        self._render_annotations()
+        self.annotations_changed(self.get_annotations())
+
     def keyPressEvent(self, event):
         if self._annotation_mode:
             if event.key() == Qt.Key_Escape:

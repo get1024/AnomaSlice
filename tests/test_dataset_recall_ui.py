@@ -7,7 +7,6 @@ from threading import Event
 import time
 import unittest
 from unittest.mock import patch
-import xml.etree.ElementTree as ET
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -108,7 +107,7 @@ class DatasetRecallWindowTests(unittest.TestCase):
         self.assertEqual(self.window._current_image_path, str(self.second))
         self.question.assert_not_called()
         self.assert_counts(0, 1, 1)
-        self.assertEqual(ET.parse(gt).findtext("Count"), "0")
+        self.assertFalse(gt.exists())
         self.assertEqual(pred.read_bytes(), original_prediction)
 
     def test_empty_gt_then_save_and_reopen_without_double_counting(self):

@@ -199,7 +199,7 @@ class ComparisonPathTests(unittest.TestCase):
         self.assertEqual(pair.prediction, flat)
         self.assertEqual(pair.gt, self.gt_dir / "line2" / "other.xml")
         from xml_annotations import AnnotationXml
-        AnnotationXml.open_path(pair.gt).save([])
+        AnnotationXml.open_path(pair.gt).save([{"label": "划痕", "bbox": [1, 2, 3, 4]}])
         self.assertTrue(pair.gt.is_file())
         ambiguous = self.far / "sample.xml"
         ambiguous.touch()

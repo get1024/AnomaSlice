@@ -62,6 +62,35 @@ def write_annotation_bytes(path, encoded, expected_source, *, kind="XML"):
         lock.unlock()
 
 
+def delete_annotation_file(path, expected_source, *, kind="XML"):
+    """Delete an existing label file only if disk bytes still match ``expected_source``."""
+    path = Path(path)
+    if expected_source is None:
+        try:
+            with xml_io_lock:
+                path.read_bytes()
+        except FileNotFoundError:
+            return False
+        raise ValueError(f"{kind} 已被其他程序修改。请重新打开图片后再审核。")
+    if not path.parent.is_dir():
+        raise ValueError(f"{kind} 已被其他程序修改。请重新打开图片后再审核。")
+    lock = QLockFile(str(path) + ".anomaslice.lock")
+    if not lock.tryLock(0):
+        raise OSError(f"无法锁定 {kind}，请检查目录写权限或稍后重试。")
+    try:
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != expected_source:
+            raise ValueError(f"{kind} 已被其他程序修改。请重新打开图片后再审核。")
+        with xml_io_lock:
+            path.unlink()
+    finally:
+        lock.unlock()
+    return True
+
+
 def _children(node, name):
     return [child for child in node.childNodes
             if child.nodeType == Node.ELEMENT_NODE and child.tagName == name]
@@ -97,6 +126,8 @@ class AnnotationXml:
     def __init__(self, path, source):
         self.path = path
         self._source = source
+        self._crlf = b"\r\n" in (source or b"")
+        self._bom = (source or b"").startswith(b"\xef\xbb\xbf")
         try:
             self._dom = minidom.parseString(_EMPTY if source is None else source)
         except (ExpatError, LookupError) as error:
@@ -168,6 +199,11 @@ class AnnotationXml:
 
     def save(self, boxes, *, catalog=None):
         del catalog
+        if not boxes:
+            delete_annotation_file(self.path, self._source, kind="XML")
+            self._source = None
+            self.boxes = []
+            return
         if self.exists and boxes == self.boxes:
             return
         # Keep the opening DOM as a template so undo can restore a deleted node, including
@@ -213,12 +249,11 @@ class AnnotationXml:
                 parent.appendChild(dom.createTextNode("\n  "))
             _set_text(root, "Count", str(len(boxes)))
             encoded = dom.toxml(encoding=self._dom.encoding or "utf-8", standalone=self._dom.standalone)
-        source = self._source or b""
         if encoded.startswith(b"<?xml "):
             encoded = encoded.replace(b"?><", b"?>\n<", 1)
-        if b"\r\n" in source:
+        if self._crlf:
             encoded = encoded.replace(b"\n", b"\r\n")
-        if source.startswith(b"\xef\xbb\xbf") and not encoded.startswith(b"\xef\xbb\xbf"):
+        if self._bom and not encoded.startswith(b"\xef\xbb\xbf"):
             encoded = b"\xef\xbb\xbf" + encoded
         try:
             minidom.parseString(encoded).unlink()

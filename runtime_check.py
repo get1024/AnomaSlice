@@ -112,8 +112,8 @@ def verify_runtime(window):
         window.canvas.select_annotation(0)
         window.canvas.delete_selected_annotation()
         window._on_save_current()
-        if AnnotationXml.open(entry).boxes:
-            raise RuntimeError("XML deletion was not saved")
+        if entry.target().exists():
+            raise RuntimeError("XML deletion did not remove the empty label file")
         predictions = directory / "predictions"
         predictions.mkdir()
         model_path = predictions / entry.target().name
@@ -152,6 +152,10 @@ def verify_runtime(window):
         window._on_save_current()
         if yolo_label.read_text(encoding="utf-8").strip() != "2 0.250000 0.250000 0.500000 0.500000":
             raise RuntimeError(f"Frozen YOLO TXT save failed: {yolo_label.read_text(encoding='utf-8')!r}")
+        window.clear_boxes_button.click()
+        window._on_save_current()
+        if yolo_label.exists():
+            raise RuntimeError("Clearing all YOLO TXT boxes did not delete the label file")
         canvas = CanvasWidget()
         try:
             if not canvas.load_image(image_path, image=loaded):
