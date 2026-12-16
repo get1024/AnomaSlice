@@ -23,7 +23,7 @@
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <FontIcon Glyph="&#xE8B9;" FontSize="15" />
                 <TextBlock Text="AnomaSlice" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" />
-                <TextBlock x:Name="SubtitleText" Text="Windows 11 Native · Rust Multi-Core Engine"
+                <TextBlock x:Name="SubtitleText" Text="图片标注与切图"
                            Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
@@ -31,7 +31,7 @@
 
         <!-- Top MenuBar + Mode Switcher + Dataset Recall Bar -->
         <Border Grid.Row="1"
-                Padding="12,4"
+                Padding="12,8"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
                 Background="{ThemeResource LayerFillColorDefaultBrush}">
@@ -75,7 +75,7 @@
                 </MenuBar>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <TextBlock Text="工作模式" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="模式" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <ComboBox x:Name="ModeCombo" SelectedIndex="0" SelectionChanged="ModeCombo_SelectionChanged" Width="132">
                         <ComboBoxItem Content="框选标注" />
                         <ComboBoxItem Content="切图分类" />
@@ -98,11 +98,13 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                    <TextBlock x:Name="PositionLabel"
-                               Text="打开一张图片后，可浏览同目录全部图片"
-                               VerticalAlignment="Center"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <Button x:Name="ExportTopButton" Content="导出图片或缺陷裁剪图…" Click="ExportVisualsButton_Click" IsEnabled="False" />
+                    <Button Click="OpenDatasetButton_Click" ToolTipService.ToolTip="打开数据集 (Ctrl+I)">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE8E5;" FontSize="15" />
+                            <TextBlock Text="打开…" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ExportTopButton" Content="导出…" ToolTipService.ToolTip="导出图片或缺陷裁剪图" Click="ExportVisualsButton_Click" IsEnabled="False" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -110,7 +112,7 @@
         <!-- Main 3-Pane Native Workspace -->
         <Grid Grid.Row="2" Padding="10" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="310" />
+                <ColumnDefinition Width="286" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition x:Name="RightGalleryColumn" Width="0" />
             </Grid.ColumnDefinitions>
@@ -127,25 +129,20 @@
                     <Grid x:Name="AnnotationSidebar" RowSpacing="10">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="3*" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="170" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="2*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Row="0" Spacing="8">
-                            <TextBlock Text="人工框选标注" Style="{StaticResource SubtitleTextBlockStyle}" />
-                            <Button Content="打开数据集…  (Ctrl+I)" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="OpenDatasetButton_Click" />
-                            <TextBlock x:Name="DatasetSummaryText" Text="尚未打开图片" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <TextBlock Grid.Row="1" Text="数据集图片（UI 虚拟化列表，支持万级图库）" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
+                        <Grid Grid.Row="0">
+                            <TextBlock Text="数据集" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="DatasetSummaryText" Text="暂无图片" HorizontalAlignment="Right"
+                                       VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
                         <!-- Virtualized ListView scales effortlessly to 10,000+ / 100,000+ images -->
                         <ListView x:Name="ImageListView"
-                                  Grid.Row="2"
+                                  Grid.Row="1"
                                   BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                                   BorderThickness="1"
                                   CornerRadius="6"
@@ -158,54 +155,47 @@
                             </ListView.ItemsPanel>
                             <ListView.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding DisplayName}" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xEB9F;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="13" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
 
-                        <StackPanel Grid.Row="3" Spacing="6">
-                            <Button Content="缺陷种类与别名…" HorizontalAlignment="Stretch" Click="EditCatalogButton_Click" />
-                            <TextBlock x:Name="BoxCountText" Text="可编辑标签（实线）：0" FontWeight="SemiBold" />
-                        </StackPanel>
+                        <Grid Grid.Row="2">
+                            <TextBlock x:Name="BoxCountText" Text="标注框 · 0" VerticalAlignment="Center" FontWeight="SemiBold" />
+                            <Button HorizontalAlignment="Right" Click="EditCatalogButton_Click" ToolTipService.ToolTip="缺陷种类与别名">
+                                <FontIcon Glyph="&#xE713;" FontSize="14" />
+                            </Button>
+                        </Grid>
 
                         <ListView x:Name="BoxListView"
-                                  Grid.Row="4"
+                                  Grid.Row="3"
                                   BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                                   BorderThickness="1"
                                   CornerRadius="6"
                                   SelectionMode="Single"
                                   SelectionChanged="BoxListView_SelectionChanged" />
 
-                        <StackPanel Grid.Row="5" Spacing="6">
-                            <Grid ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="适应窗口" HorizontalAlignment="Stretch" Click="FitImageButton_Click" />
-                                <Button Grid.Column="1" Content="删除所选框 (Del)" HorizontalAlignment="Stretch" Click="DeleteBoxButton_Click" />
-                            </Grid>
+                        <StackPanel Grid.Row="4" Spacing="6">
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="撤回" HorizontalAlignment="Stretch" Click="UndoButton_Click" />
+                                <Button Grid.Column="0" Content="撤销" HorizontalAlignment="Stretch" Click="UndoButton_Click" />
                                 <Button Grid.Column="1" Content="重做" HorizontalAlignment="Stretch" Click="RedoButton_Click" />
-                                <Button Grid.Column="2" Content="清空本图" HorizontalAlignment="Stretch" Click="ClearBoxesButton_Click" />
+                                <Button Grid.Column="2" Content="清空" HorizontalAlignment="Stretch" Click="ClearBoxesButton_Click" />
                             </Grid>
-                            <Button x:Name="SaveXmlButton" Content="保存可编辑标签  (Ctrl+S)" HorizontalAlignment="Stretch" Click="SaveButton_Click" />
+                            <Button Content="删除所选框   Del" HorizontalAlignment="Stretch" Click="DeleteBoxButton_Click" />
+                            <Button x:Name="SaveXmlButton" Style="{StaticResource AccentButtonStyle}" Content="保存标签   Ctrl+S" HorizontalAlignment="Stretch" Click="SaveButton_Click" />
                         </StackPanel>
-
-                        <Grid Grid.Row="6" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" Content="上一张  (A)" HorizontalAlignment="Stretch" Click="PrevImageButton_Click" />
-                            <Button Grid.Column="1" Content="下一张  (D)" HorizontalAlignment="Stretch" Click="NextImageButton_Click" />
-                        </Grid>
                     </Grid>
 
                     <!-- Patch Slicing Sidebar -->
@@ -217,8 +207,8 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <NumberBox x:Name="PatchWBox" Grid.Column="0" Header="Patch 宽" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
-                                <NumberBox x:Name="PatchHBox" Grid.Column="1" Header="Patch 高" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
+                                <NumberBox x:Name="PatchWBox" Grid.Column="0" Header="切片宽度" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
+                                <NumberBox x:Name="PatchHBox" Grid.Column="1" Header="切片高度" Value="256" Minimum="1" Maximum="65536" ValueChanged="SliceParam_ValueChanged" />
                             </Grid>
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -247,14 +237,6 @@
                                 <Button x:Name="RunSliceButton" Grid.Column="1" Content="并行切分导出" HorizontalAlignment="Stretch" Click="RunSlice_Click" />
                             </Grid>
                             <ProgressBar x:Name="SliceProgressBar" Minimum="0" Maximum="100" Value="0" />
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="上一张  (A)" HorizontalAlignment="Stretch" Click="PrevImageButton_Click" />
-                                <Button Grid.Column="1" Content="下一张  (D)" HorizontalAlignment="Stretch" Click="NextImageButton_Click" />
-                            </Grid>
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
@@ -266,7 +248,29 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     CornerRadius="8">
-                <Grid x:Name="CanvasHost"
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Padding="8" ColumnSpacing="10" Background="#1B2028" RequestedTheme="Dark">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Button Click="PrevImageButton_Click" ToolTipService.ToolTip="上一张 (A)" AutomationProperties.Name="上一张">
+                                <FontIcon Glyph="&#xE76B;" FontSize="12" />
+                            </Button>
+                            <Button Click="NextImageButton_Click" ToolTipService.ToolTip="下一张 (D)" AutomationProperties.Name="下一张">
+                                <FontIcon Glyph="&#xE76C;" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+                        <TextBlock x:Name="PositionLabel" Grid.Column="1" Text="预览" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="适应窗口" Click="FitImageButton_Click" />
+                    </Grid>
+                    <Grid Grid.Row="1" x:Name="CanvasHost"
                       SizeChanged="CanvasHost_SizeChanged"
                       PointerPressed="CanvasHost_PointerPressed"
                       PointerMoved="CanvasHost_PointerMoved"
@@ -274,6 +278,15 @@
                       PointerWheelChanged="CanvasHost_PointerWheelChanged"
                       DoubleTapped="CanvasHost_DoubleTapped">
                     <canvas:CanvasControl x:Name="GpuCanvas" Draw="GpuCanvas_Draw" ClearColor="#101318" />
+
+                    <StackPanel x:Name="EmptyCanvas" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Spacing="14" RequestedTheme="Dark">
+                        <FontIcon Glyph="&#xEB9F;" FontSize="44" Foreground="#98AFCB" />
+                        <TextBlock Text="打开图片开始标注" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                        <TextBlock Text="选择图片、文件夹或 XML / YOLO 标签" Foreground="#ABB6C6" />
+                        <Button Content="打开数据集    Ctrl+I" Style="{StaticResource AccentButtonStyle}"
+                                HorizontalAlignment="Center" Click="OpenDatasetButton_Click" />
+                    </StackPanel>
 
                     <!-- Inline Floating Label / Alias Auto-Confirm Input -->
                     <Canvas>
@@ -284,6 +297,7 @@
                                  TextChanged="InlineLabelEditor_TextChanged"
                                  KeyDown="InlineLabelEditor_KeyDown" />
                     </Canvas>
+                    </Grid>
                 </Grid>
             </Border>
 

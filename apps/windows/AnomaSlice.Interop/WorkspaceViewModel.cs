@@ -77,6 +77,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
             if (_mode != value)
             {
                 _mode = value;
+                if (value == WorkMode.PatchSlicing) RefreshGridInfo();
                 OnPropertyChanged();
             }
         }
@@ -541,6 +542,11 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         if (string.IsNullOrEmpty(CurrentImagePath) || ImageWidth == 0 || ImageHeight == 0)
         {
             TotalCells = 0;
+            return;
+        }
+        if (Mode != WorkMode.PatchSlicing)
+        {
+            TotalCells = (1 + (ImageWidth - 1) / Stride) * (1 + (ImageHeight - 1) / Stride);
             return;
         }
         var status = _session.MaskAction("init", CurrentImagePath, ImageWidth, ImageHeight, Stride);

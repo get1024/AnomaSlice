@@ -90,6 +90,7 @@ public sealed partial class MainWindow : Window
 
     private void SyncUiFromViewModel(string? propertyName)
     {
+        EmptyCanvas.Visibility = _vm.Images.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         StatusText.Text = _vm.StatusMessage;
         PositionLabel.Text = _vm.PositionSummary;
         ExportTopButton.IsEnabled = _vm.Images.Count > 0;
@@ -115,7 +116,6 @@ public sealed partial class MainWindow : Window
             CellProgressText.Text = _vm.TotalCells > 0
                 ? $"单元进度：{Math.Min(_vm.CurrentCellIndex + 1, _vm.TotalCells)} / {_vm.TotalCells}"
                 : "单元进度：-/-";
-            RefreshMaskTexture();
             GpuCanvas.Invalidate();
         }
     }
@@ -164,18 +164,32 @@ public sealed partial class MainWindow : Window
         GpuCanvas.Invalidate();
     }
 
-    private void RefreshMaskTexture()
+    private void RefreshMaskTexture(MaskGridStatusDto? cell = null)
     {
-        _maskOverlayBitmap?.Dispose();
-        _maskOverlayBitmap = null;
         if (_vm.Mode != WorkMode.PatchSlicing || string.IsNullOrEmpty(_vm.CurrentImagePath) || GpuCanvas.Device == null)
         {
             return;
         }
         try
         {
-            var alpha = (byte)Math.Clamp(_vm.MaskOpacityPercent * 255 / 100, 0, 255);
-            using var buf = _vm.Engine.RenderMaskOverlayBgra8(_vm.CurrentImagePath, GpuOverviewMaxDim, alpha);
+            using var buf = _vm.Engine.RenderMaskOverlayBgra8(_vm.CurrentImagePath, GpuOverviewMaxDim, 255);
+            if (cell != null && _maskOverlayBitmap != null && cell.CellW > 0 && cell.CellH > 0)
+            {
+                // Include the shared last pixel and round outwards at mip boundaries.
+                double scale = Math.Max(1.0, Math.Max(_vm.ImageWidth, _vm.ImageHeight) / (double)GpuOverviewMaxDim);
+                int left = Math.Max(0, (int)(cell.CellX / scale) - 1);
+                int top = Math.Max(0, (int)(cell.CellY / scale) - 1);
+                int right = Math.Min((int)buf.Width, (int)Math.Ceiling((cell.CellX + cell.CellW + 1) / scale) + 1);
+                int bottom = Math.Min((int)buf.Height, (int)Math.Ceiling((cell.CellY + cell.CellH + 1) / scale) + 1);
+                int pitch = (right - left) * 4;
+                var bytes = new byte[pitch * (bottom - top)];
+                var pixels = buf.AsReadOnlySpan();
+                for (int y = top; y < bottom; y++)
+                    pixels.Slice((y * (int)buf.Width + left) * 4, pitch).CopyTo(bytes.AsSpan((y - top) * pitch));
+                _maskOverlayBitmap.SetPixelBytes(bytes, left, top, right - left, bottom - top);
+                return;
+            }
+            _maskOverlayBitmap?.Dispose();
             _maskOverlayBitmap = CanvasBitmap.CreateFromBytes(
                 GpuCanvas,
                 buf.AsReadOnlySpan().ToArray(),
@@ -183,9 +197,12 @@ public sealed partial class MainWindow : Window
                 (int)buf.Height,
                 DirectXPixelFormat.B8G8R8A8UIntNormalized);
         }
-        catch
+        catch (Exception ex)
         {
-            // Mask overlay stays empty until initialized
+            _maskOverlayBitmap?.Dispose();
+            _maskOverlayBitmap = null;
+            StatusText.Text = ex.Message;
+            if (cell != null) RefreshMaskTexture();
         }
     }
 
@@ -357,7 +374,7 @@ public sealed partial class MainWindow : Window
     {
         if (_maskOverlayBitmap != null)
         {
-            ds.DrawImage(_maskOverlayBitmap, imageScreenRect, _maskOverlayBitmap.Bounds, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+            ds.DrawImage(_maskOverlayBitmap, imageScreenRect, _maskOverlayBitmap.Bounds, (_vm.MaskOpacityPercent * 255 / 100) / 255f, CanvasImageInterpolation.NearestNeighbor);
         }
 
         var step = Math.Max(1.0, _vm.Stride);
@@ -736,7 +753,7 @@ public sealed partial class MainWindow : Window
             BoxListView.Items.Add($"{i + 1} · {b.Label}{conf}  ({b.X:0}, {b.Y:0}, {b.Width:0}×{b.Height:0})");
         }
         BoxListView.SelectedIndex = _vm.SelectedBoxIndex ?? -1;
-        BoxCountText.Text = $"可编辑标签（实线）：{_vm.GtBoxes.Count}";
+        BoxCountText.Text = $"标注框 · {_vm.GtBoxes.Count}";
         _suppressListSync = false;
         GpuCanvas.Invalidate();
     }
@@ -771,8 +788,7 @@ public sealed partial class MainWindow : Window
                     string.IsNullOrWhiteSpace(predBox.Text) ? null : predBox.Text.Trim());
                 ImageListView.ItemsSource = _vm.Images;
                 DatasetSummaryText.Text = $"共 {_vm.Images.Count} 张图片";
-                ReloadCurrentImageTexture();
-                RefreshBoxListUi();
+                ImageListView.SelectedIndex = _vm.CurrentIndex;
             }
             catch (Exception ex)
             {
@@ -1009,21 +1025,20 @@ public sealed partial class MainWindow : Window
     private void MaskOpacitySlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         _vm.MaskOpacityPercent = (byte)Math.Clamp(e.NewValue, 0, 100);
-        RefreshMaskTexture();
         GpuCanvas?.Invalidate();
     }
 
     private void MarkNormalCell_Click(object sender, RoutedEventArgs e)
     {
-        _vm.RecordCellDefect(false);
-        RefreshMaskTexture();
+        if (_vm.Images.Count == 0) return;
+        RefreshMaskTexture(_vm.RecordCellDefect(false));
         GpuCanvas.Invalidate();
     }
 
     private void MarkDefectCell_Click(object sender, RoutedEventArgs e)
     {
-        _vm.RecordCellDefect(true);
-        RefreshMaskTexture();
+        if (_vm.Images.Count == 0) return;
+        RefreshMaskTexture(_vm.RecordCellDefect(true));
         GpuCanvas.Invalidate();
     }
 

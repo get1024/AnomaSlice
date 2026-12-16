@@ -510,6 +510,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         if let maskImg = store.maskOverlayCGImage {
             ctx.saveGState()
             ctx.interpolationQuality = .none
+            ctx.setAlpha(CGFloat(Int(store.maskOpacityPercent * 255 / 100)) / 255)
             drawCGImageInFlippedView(ctx, image: maskImg, rect: imageRect)
             ctx.restoreGState()
         }

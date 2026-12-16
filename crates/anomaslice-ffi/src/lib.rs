@@ -129,35 +129,8 @@ impl ByteBudgetImageCache {
     }
 }
 
-struct MaskHistory {
-    current: GrayMask,
-    saved: GrayMask,
-    undo_stack: VecDeque<GrayMask>,
-    redo_stack: Vec<GrayMask>,
-}
-
-impl MaskHistory {
-    fn new(mask: GrayMask) -> Self {
-        Self {
-            saved: mask.clone(),
-            current: mask,
-            undo_stack: VecDeque::new(),
-            redo_stack: Vec::new(),
-        }
-    }
-
-    fn push_undo(&mut self) {
-        if self.undo_stack.len() >= 20 {
-            self.undo_stack.pop_front();
-        }
-        self.undo_stack.push_back(self.current.clone());
-        self.redo_stack.clear();
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.current != self.saved
-    }
-}
+mod mask_history;
+use mask_history::{MaskHistory, Overlay};
 
 #[derive(Default)]
 struct SessionState {
@@ -169,6 +142,7 @@ struct SessionState {
     catalog: LabelCatalog,
     open_docs: HashMap<usize, AnnotationDocument>,
     masks: HashMap<String, MaskHistory>,
+    overlay: Option<Overlay>,
     project: ProjectManager,
 }
 
@@ -585,6 +559,7 @@ pub unsafe extern "C" fn anomaslice_open_dataset_json(
         st.entries = entries;
         st.comparison = comparison;
         st.open_docs.clear();
+        st.overlay = None;
         st.masks.clear();
         let mut pm = ProjectManager::new();
         pm.set_images(
@@ -1185,26 +1160,12 @@ pub unsafe extern "C" fn anomaslice_mask_action_json(
             "init" | "grid_info" => {}
             "fill_cell" => {
                 if let Some(cell) = grid.cell(req.cell_index) {
-                    hist.push_undo();
-                    hist.current.fill_rect_inclusive(cell, req.value);
+                    hist.fill(cell, req.value);
                 }
             }
-            "clear" => {
-                hist.push_undo();
-                hist.current.clear();
-            }
-            "undo" => {
-                if let Some(prev) = hist.undo_stack.pop_back() {
-                    let cur = std::mem::replace(&mut hist.current, prev);
-                    hist.redo_stack.push(cur);
-                }
-            }
-            "redo" => {
-                if let Some(next) = hist.redo_stack.pop() {
-                    let cur = std::mem::replace(&mut hist.current, next);
-                    hist.undo_stack.push_back(cur);
-                }
-            }
+            "clear" => hist.clear(),
+            "undo" => hist.undo(),
+            "redo" => hist.redo(),
             other => return Err(AnomaError::validation(format!("未知的掩膜操作：{other}"))),
         }
 
@@ -1214,7 +1175,7 @@ pub unsafe extern "C" fn anomaslice_mask_action_json(
             width: 0,
             height: 0,
         });
-        let marked = hist.current.count_marked_pixels(None);
+        let marked = hist.marked;
         let dirty = hist.is_dirty();
 
         Ok(MaskGridOut {
@@ -1250,49 +1211,12 @@ pub unsafe extern "C" fn anomaslice_mask_overlay_bgra8(
             return Err(AnomaError::validation("无效的引擎实例"));
         }
         let path_str = read_cstr(image_path)?;
-        let mask_clone = {
-            let st = (*engine).state.lock().unwrap_or_else(|e| e.into_inner());
-            st.masks
-                .get(path_str)
-                .map(|h| h.current.clone())
-                .ok_or_else(|| AnomaError::validation("尚未初始化当前图片的切图掩膜"))?
-        };
-
-        let orig_w = mask_clone.width;
-        let orig_h = mask_clone.height;
-        let max_d = if max_dim == 0 {
-            orig_w.max(orig_h)
-        } else {
-            max_dim.max(64)
-        };
-        let scale = if orig_w <= max_d && orig_h <= max_d {
-            1.0
-        } else {
-            (orig_w as f64 / max_d as f64).max(orig_h as f64 / max_d as f64)
-        };
-        let dst_w = ((orig_w as f64 / scale).round() as u64).max(1);
-        let dst_h = ((orig_h as f64 / scale).round() as u64).max(1);
-
-        let mut bgra = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
-        for dy in 0..dst_h {
-            let sy = (((dy as f64) * scale) as u64).min(orig_h - 1) as usize;
-            let row_off = sy * (orig_w as usize);
-            for dx in 0..dst_w {
-                let sx = (((dx as f64) * scale) as u64).min(orig_w - 1) as usize;
-                let intensity = mask_clone.data[row_off + sx];
-                if intensity > 0 {
-                    // Premultiplied BGRA8 red overlay matching Qt ARGB32_Premultiplied!
-                    let a = ((intensity as u32 * opacity_alpha as u32) / 255) as u8;
-                    let dst_off = ((dy * dst_w + dx) as usize) * 4;
-                    bgra[dst_off] = 0; // B
-                    bgra[dst_off + 1] = 0; // G
-                    bgra[dst_off + 2] = a; // R (premultiplied: 255 * a / 255 == a)
-                    bgra[dst_off + 3] = a; // A
-                }
-            }
-        }
-
-        Ok(make_owned_buffer(bgra, dst_w, dst_h, orig_w, orig_h))
+        let mut state = (*engine).state.lock().unwrap_or_else(|e| e.into_inner());
+        let SessionState { masks, overlay, .. } = &mut *state;
+        let hist = masks.get_mut(path_str)
+            .ok_or_else(|| AnomaError::validation("尚未初始化当前图片的切图掩膜"))?;
+        let image = hist.render(overlay, path_str, max_dim, opacity_alpha);
+        Ok(make_shared_buffer(image, hist.current.width, hist.current.height))
     }));
 
     match res {
@@ -1524,6 +1448,7 @@ pub unsafe extern "C" fn anomaslice_project_action_json(
                     .map(|e| (e.image.clone(), e.clone()))
                     .collect();
                 st.open_docs.clear();
+                st.overlay = None;
                 st.masks.clear();
                 Ok(serde_json::json!({
                     "current_index": idx,
@@ -1550,7 +1475,7 @@ pub unsafe extern "C" fn anomaslice_project_action_json(
                     None,
                 )?;
                 for hist in st.masks.values_mut() {
-                    hist.saved = hist.current.clone();
+                    hist.mark_saved();
                 }
                 Ok(serde_json::json!({ "saved_path": req.path }))
             }

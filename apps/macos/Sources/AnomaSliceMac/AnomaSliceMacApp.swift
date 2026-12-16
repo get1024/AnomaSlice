@@ -25,9 +25,12 @@ struct AnomaSliceMacApp: App {
     var body: some Scene {
         WindowGroup("AnomaSlice") {
             MainWorkspaceView(store: store)
-                .frame(minWidth: 1120, minHeight: 720)
+                .frame(minWidth: 940, minHeight: 600)
         }
+        .defaultSize(width: 1320, height: 820)
+        .windowToolbarStyle(.unified)
         .commands {
+            SidebarCommands()
             // Standard macOS Application Menu placement for "Check for Updates…"
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
@@ -110,168 +113,197 @@ struct MainWorkspaceView: View {
     @State private var gtInput = ""
     @State private var predInput = ""
 
+    @State private var query = ""
+    @State private var inspecting = true
+    @State private var opening = false
+
+    private var matches: [DatasetItemModel] {
+        query.isEmpty ? store.images : store.images.filter { $0.display_name.localizedStandardContains(query) }
+    }
+
     var body: some View {
         NavigationSplitView {
-            // Translucent Vibrancy macOS Sidebar
-            VStack(alignment: .leading, spacing: 12) {
-                if store.mode == .annotation {
-                    annotationSidebar
-                } else {
-                    slicingSidebar
-                }
-            }
-            .padding(12)
-            .navigationSplitViewColumnWidth(min: 260, ideal: 295, max: 360)
-        } detail: {
             VStack(spacing: 0) {
-                InteractiveAnnotationCanvas(store: store)
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索图片", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).help("清除搜索")
+                    }
+                }
+                .padding(7)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                imageList
                 Divider()
                 HStack {
-                    Text(store.statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("\(store.images.count) 张图片").foregroundStyle(.secondary)
                     Spacer()
-                    if store.imageWidth > 0 {
-                        Text("\(store.imageWidth) × \(store.imageHeight) px")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(store.positionSummary)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(.bar)
+                    Button { showingComparisonSheet = true } label: {
+                        Label("打开…", systemImage: "folder.badge.plus")
+                    }.buttonStyle(.borderless)
+                }.padding(12)
             }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    showingComparisonSheet = true
-                } label: {
-                    Label("打开数据集", systemImage: "folder.badge.plus")
-                }
-                .help("打开图片目录及可选对照标签 (⌘I)")
-
-                Picker("模式", selection: $store.mode) {
-                    ForEach(MacWorkMode.allCases) { m in
-                        Text(m.title).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-            }
-
-            ToolbarItemGroup(placement: .principal) {
+            .navigationSplitViewColumnWidth(min: 180, ideal: 232, max: 350)
+        } detail: {
+            VStack(spacing: 0) {
                 if store.hasComparison && store.mode == .annotation {
-                    HStack(spacing: 8) {
-                        Text(store.recallText)
-                            .font(.callout.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-
-                        Picker("条件", selection: $store.minCoverage) {
+                    HStack {
+                        Label(store.recallText, systemImage: "chart.bar").lineLimit(1)
+                        Spacer()
+                        Picker("匹配条件", selection: $store.minCoverage) {
                             Text("有交集").tag(0.0)
                             Text("小框覆盖率 ≥ 50%").tag(0.5)
-                        }
-                        .frame(width: 165)
+                        }.fixedSize()
+                    }.padding(10).background(.bar)
+                }
+                if store.images.isEmpty {
+                    ContentUnavailableView {
+                        Label("打开数据集", systemImage: "photo.on.rectangle.angled")
+                    } description: {
+                        Text("拖入图片、文件夹或 XML / YOLO 标签\n也可以选择两组标签进行对照")
+                    } actions: {
+                        Button("选择数据…") { showingComparisonSheet = true }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    InteractiveAnnotationCanvas(store: store)
+                }
+                Divider()
+                HStack(spacing: 14) {
+                    Text(store.statusMessage).lineLimit(1).truncationMode(.middle).help(store.statusMessage)
+                    Spacer()
+                    if store.imageWidth > 0 {
+                        Text("\(store.imageWidth) × \(store.imageHeight) px").fixedSize()
+                        Text("\(store.currentIndex + 1) / \(store.images.count)").fixedSize()
                     }
                 }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 7).background(.bar)
             }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    store.fitTrigger = UUID()
-                } label: {
-                    Label("适应窗口", systemImage: "arrow.up.left.and.arrow.down.right")
+            .overlay { if opening { ProgressView().padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !opening, urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+                open(url.path)
+                return true
+            }
+            .navigationTitle(store.currentImagePath.isEmpty ? "AnomaSlice" : URL(fileURLWithPath: store.currentImagePath).lastPathComponent)
+            .inspector(isPresented: $inspecting) {
+                Group {
+                    if store.mode == .annotation { annotationInspector }
+                    else { slicingSidebar }
                 }
-
-                Button {
-                    store.navigatePrevious()
-                } label: {
-                    Label("上一张", systemImage: "chevron.left")
-                }
-                .disabled(store.currentIndex <= 0)
-
-                Button {
-                    store.navigateNext()
-                } label: {
-                    Label("下一张", systemImage: "chevron.right")
-                }
-                .disabled(store.currentIndex < 0 || store.currentIndex >= store.images.count - 1)
+                .padding(14)
+                .inspectorColumnWidth(min: 245, ideal: 270, max: 360)
             }
         }
-        .sheet(isPresented: $showingComparisonSheet) {
-            openDatasetSheet
+        .onChange(of: store.mode) { _, _ in inspecting = true }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button { showingComparisonSheet = true } label: { Label("打开数据与对照", systemImage: "folder") }
+                Button { store.navigatePrevious() } label: { Label("上一张", systemImage: "chevron.left") }
+                    .disabled(store.currentIndex <= 0)
+                Button { store.navigateNext() } label: { Label("下一张", systemImage: "chevron.right") }
+                    .disabled(store.currentIndex < 0 || store.currentIndex >= store.images.count - 1)
+            }
+            ToolbarItem(placement: .principal) {
+                Picker("模式", selection: $store.mode) {
+                    ForEach(MacWorkMode.allCases) { m in Text(m.title).tag(m) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 176)
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { store.fitTrigger = UUID() } label: {
+                    Label("适应窗口", systemImage: "arrow.up.left.and.arrow.down.right")
+                }.keyboardShortcut("0").disabled(store.images.isEmpty)
+                Button { inspecting.toggle() } label: { Label("显示或隐藏检查器", systemImage: "sidebar.right") }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+            }
+        }
+        .sheet(isPresented: $showingComparisonSheet) { openDatasetSheet }
+    }
+
+    private func open(_ path: String, gt: String? = nil, prediction: String? = nil) {
+        guard !opening else { return }
+        opening = true
+        Task {
+            defer { opening = false }
+            do {
+                try await store.openDataset(sourcePath: path, gtSource: gt, predictionSource: prediction)
+                query = ""
+            } catch { store.statusMessage = error.localizedDescription }
         }
     }
 
-    private var annotationSidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("图片列表（\(store.images.count)）")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            // SwiftUI List on macOS 14+ uses lazy NSTableView cell virtualization for 10,000+ items
-            List(store.images, selection: Binding(
+    private var imageList: some View {
+        ScrollViewReader { proxy in
+            List(selection: Binding<Int?>(
                 get: { store.currentIndex >= 0 ? store.currentIndex : nil },
                 set: { if let idx = $0 { store.navigate(to: idx) } }
-            )) { item in
-                Text(item.display_name)
-                    .font(.system(size: 12.5))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .tag(item.index)
-            }
-            .listStyle(.bordered)
-            .frame(minHeight: 160)
-
-            Text("当前图可编辑框（\(store.gtBoxes.count)）")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            List(Array(store.gtBoxes.enumerated()), id: \.offset, selection: $store.selectedBoxIndex) { idx, box in
-                HStack {
-                    Text("\(idx + 1) · \(box.label)")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer()
-                    if let conf = box.confidence, !conf.isEmpty {
-                        Text(conf)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+            )) {
+                Section("数据集") {
+                    ForEach(matches) { item in
+                        Label(item.display_name, systemImage: "photo")
+                            .lineLimit(1).truncationMode(.middle).help(item.display_name)
+                            .tag(item.index).id(item.index)
                     }
                 }
-                .tag(Optional(idx))
             }
-            .listStyle(.bordered)
+            .listStyle(.sidebar)
+            .onChange(of: store.currentIndex) { _, index in proxy.scrollTo(index) }
+        }
+    }
 
+    private var annotationInspector: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button("删除所选框") { store.deleteSelectedBox() }
-                    .disabled(store.selectedBoxIndex == nil)
-                Button("清空本图") { store.clearAllBoxes() }
-                    .disabled(store.gtBoxes.isEmpty)
+                Label("标注框", systemImage: "rectangle.dashed").font(.headline)
+                Text("\(store.gtBoxes.count)").foregroundStyle(.secondary)
+                Spacer()
+                SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.borderless).help("管理类别与别名")
             }
-
-            Button("保存可编辑标签 (⌘S)") {
-                try? store.saveCurrentAnnotations()
+            List(Array(store.gtBoxes.enumerated()), id: \.offset, selection: $store.selectedBoxIndex) { idx, box in
+                HStack {
+                    Text("\(idx + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(box.label).lineLimit(1)
+                    Spacer()
+                    if let conf = box.confidence, !conf.isEmpty {
+                        Text(conf).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }.tag(idx)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(!store.boxesDirty)
+            .listStyle(.inset)
+            .overlay {
+                if store.gtBoxes.isEmpty {
+                    Text(store.images.isEmpty ? "暂无标注" : "在图片上拖动以添加标注框")
+                        .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
+                }
+            }
+            HStack {
+                Button("删除所选框") { store.deleteSelectedBox() }.disabled(store.selectedBoxIndex == nil)
+                Spacer()
+                Button("清空本图", role: .destructive) { store.clearAllBoxes() }.disabled(store.gtBoxes.isEmpty)
+            }
+            Divider()
+            Button {
+                do { try store.saveCurrentAnnotations() }
+                catch { store.statusMessage = error.localizedDescription }
+            } label: { Text("保存标签   ⌘S").frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent).controlSize(.large).disabled(!store.boxesDirty)
         }
     }
 
     private var slicingSidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("切图分类参数")
+            Label("切图参数", systemImage: "square.grid.3x3")
                 .font(.headline)
 
-            LabeledContent("Patch 宽") {
+            LabeledContent("切片宽度") {
                 TextField("", value: $store.patchWidth, format: .number)
                     .frame(width: 84)
             }
-            LabeledContent("Patch 高") {
+            LabeledContent("切片高度") {
                 TextField("", value: $store.patchHeight, format: .number)
                     .frame(width: 84)
             }
@@ -290,6 +322,8 @@ struct MainWorkspaceView: View {
                 Slider(value: $store.maskOpacityPercent, in: 0...100)
             }
 
+            Divider()
+            ProgressView(value: Double(min(store.currentCellIndex, store.totalCells)), total: Double(max(1, store.totalCells)))
             Text("单元进度：\(min(store.currentCellIndex + 1, max(1, store.totalCells))) / \(store.totalCells)")
                 .font(.callout.monospacedDigit())
 
@@ -311,10 +345,12 @@ struct MainWorkspaceView: View {
                 .buttonStyle(.borderedProminent)
             }
 
+            Divider()
+            Text("导出结果").font(.headline)
             List(store.slicedOutputs, id: \.self) { line in
                 Text(line).font(.caption)
             }
-            .listStyle(.bordered)
+            .listStyle(.inset)
         }
     }
 
@@ -344,20 +380,15 @@ struct MainWorkspaceView: View {
 
             HStack {
                 Spacer()
-                Button("取消") { showingComparisonSheet = false }
+                Button("取消") { showingComparisonSheet = false }.keyboardShortcut(.cancelAction)
                 Button("打开") {
                     let src = sourceInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     let gt = gtInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     let pr = predInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     showingComparisonSheet = false
-                    Task {
-                        try? await store.openDataset(
-                            sourcePath: src,
-                            gtSource: gt.isEmpty ? nil : gt,
-                            predictionSource: pr.isEmpty ? nil : pr
-                        )
-                    }
+                    open(src, gt: gt.isEmpty ? nil : gt, prediction: pr.isEmpty ? nil : pr)
                 }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(sourceInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

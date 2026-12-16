@@ -3,6 +3,7 @@ use std::io::BufReader;
 use std::path::Path;
 
 use image::ImageReader;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AnomaError, Result};
@@ -193,14 +194,15 @@ impl DecodedImage {
         let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
         let src_stride = self.row_stride_bytes();
 
-        for dy in 0..dst_h {
+        let columns: Vec<_> = (0..dst_w).map(|dx| {
+            let start = ((dx as f64 * scale) as u64).min(self.width - 1);
+            let end = ((((dx + 1) as f64) * scale).ceil() as u64).clamp(start + 1, self.width);
+            (start, end)
+        }).collect();
+        out.par_chunks_exact_mut(dst_w as usize * 4).enumerate().for_each(|(dy, row)| {
             let sy0 = ((dy as f64 * scale) as u64).min(self.height - 1);
-            let sy1 = ((((dy + 1) as f64) * scale).ceil() as u64)
-                .clamp(sy0 + 1, self.height);
-            for dx in 0..dst_w {
-                let sx0 = ((dx as f64 * scale) as u64).min(self.width - 1);
-                let sx1 = ((((dx + 1) as f64) * scale).ceil() as u64)
-                    .clamp(sx0 + 1, self.width);
+            let sy1 = ((((dy + 1) as f64) * scale).ceil() as u64).clamp(sy0 + 1, self.height);
+            for (pixel, &(sx0, sx1)) in row.chunks_exact_mut(4).zip(&columns) {
                 let mut sum = [0u64; 4];
                 let count = (sy1 - sy0) * (sx1 - sx0);
                 for sy in sy0..sy1 {
@@ -213,13 +215,9 @@ impl DecodedImage {
                         sum[3] += self.bgra[off + 3] as u64;
                     }
                 }
-                let dst_off = ((dy * dst_w + dx) as usize) * 4;
-                out[dst_off] = (sum[0] / count) as u8;
-                out[dst_off + 1] = (sum[1] / count) as u8;
-                out[dst_off + 2] = (sum[2] / count) as u8;
-                out[dst_off + 3] = (sum[3] / count) as u8;
+                pixel.copy_from_slice(&sum.map(|channel| (channel / count) as u8));
             }
-        }
+        });
 
         Ok(Self {
             width: dst_w,

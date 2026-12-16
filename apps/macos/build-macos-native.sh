@@ -17,7 +17,8 @@ case "$arch" in
     *) echo "Unsupported macOS architecture: $arch" >&2; exit 1 ;;
 esac
 
-version="$(tr -d '[:space:]' < "$repo_root/VERSION")"
+version="$(sed -n 's/^version = "\([0-9.]*\).*"/\1/p' Cargo.toml)"
+test -n "$version"
 
 echo "1/4 Building Rust static FFI library ($rust_target)..."
 rustup target add "$rust_target" >/dev/null 2>&1 || true
@@ -74,11 +75,27 @@ cat > "$bundle_dir/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$bundle_dir"
-
-echo "4/4 Running smoke test & packaging ZIP..."
+pkg="$dist_dir/AnomaSlice-macOS-$arch.pkg"
+if [[ -n "${MAC_APP_IDENTITY:-}${MAC_INSTALLER_IDENTITY:-}${NOTARY_PROFILE:-}" ]]; then
+    : "${MAC_APP_IDENTITY:?}" "${MAC_INSTALLER_IDENTITY:?}" "${NOTARY_PROFILE:?}"
+    codesign --force --timestamp --options runtime --sign "$MAC_APP_IDENTITY" "$bundle_dir"
+else
+    echo "Developer ID credentials absent. Building ad hoc app and unsigned installer."
+    codesign --force --sign - "$bundle_dir"
+fi
+codesign --verify --strict --verbose "$bundle_dir"
 "$bundle_dir/Contents/MacOS/AnomaSlice" --smoke-test
 
-archive="$dist_dir/AnomaSlice-Native-macOS-$arch.zip"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$bundle_dir" "$archive"
-echo "Verified native macOS application: $archive"
+echo "4/4 Packaging installer..."
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    productbuild --component "$bundle_dir" /Applications --sign "$MAC_INSTALLER_IDENTITY" --timestamp "$pkg"
+    pkgutil --check-signature "$pkg"
+    xcrun notarytool submit "$pkg" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$pkg"
+    xcrun stapler validate "$pkg"
+    spctl --assess --type install --verbose "$pkg"
+else
+    productbuild --component "$bundle_dir" /Applications "$pkg"
+fi
+pkgutil --payload-files "$pkg" > "$repo_root/build/macos-native/$arch/payload.txt"
+grep -F 'AnomaSlice.app/Contents/MacOS/AnomaSlice' "$repo_root/build/macos-native/$arch/payload.txt"

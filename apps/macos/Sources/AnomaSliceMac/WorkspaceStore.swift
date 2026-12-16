@@ -28,7 +28,10 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var mode: MacWorkMode = .annotation {
         didSet {
             if mode == .slicing {
+                refreshGridStatus()
                 refreshMaskOverlay()
+            } else {
+                maskOverlayCGImage = nil
             }
         }
     }
@@ -65,9 +68,7 @@ public final class WorkspaceStore: ObservableObject {
         didSet { refreshGridStatus() }
     }
     @Published public var thresholdPercent: Double = 1.0
-    @Published public var maskOpacityPercent: Double = 50.0 {
-        didSet { refreshMaskOverlay() }
-    }
+    @Published public var maskOpacityPercent: Double = 50.0
     @Published public var currentCellIndex: UInt64 = 0
     @Published public var totalCells: UInt64 = 0
     @Published public var normalDir: String = ""
@@ -358,6 +359,7 @@ public final class WorkspaceStore: ObservableObject {
             totalCells = 0
             return
         }
+        guard mode == .slicing else { totalCells = 0; return }
         if let st = try? bridge.maskAction(action: "init", imagePath: currentImagePath, width: imageWidth, height: imageHeight, stride: stride) {
             totalCells = st.total_cells
         }
@@ -368,8 +370,8 @@ public final class WorkspaceStore: ObservableObject {
             maskOverlayCGImage = nil
             return
         }
-        let alpha = UInt8(clamping: Int(maskOpacityPercent * 255.0 / 100.0))
-        maskOverlayCGImage = try? bridge.renderMaskOverlayCGImage(path: currentImagePath, maxDim: 4096, opacityAlpha: alpha)
+        maskOverlayCGImage = nil
+        maskOverlayCGImage = try? bridge.renderMaskOverlayCGImage(path: currentImagePath, maxDim: 4096, opacityAlpha: 255)
     }
 
     private func pushUndo() {
