@@ -1,104 +1,131 @@
-name: Build AnomaSlice
+name: AnomaSlice 2.x
 
-# 配置触发条件
 on:
   push:
-    tags:
-      - 'v1.*' # 只有当你推送旧版 v1 的标签时，才会触发自动打包
-  workflow_dispatch: # 允许你在 GitHub 网页上手动点击运行测试
+    branches:
+      - 'feat/rust-native'
+      - 'main'
+    tags: ['v2.*']
+  pull_request:
+    branches:
+      - 'feat/rust-native'
+      - 'main'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-windows:
-    runs-on: windows-latest # 使用最新的 Windows 环境进行打包
-    timeout-minutes: 20
-
+  build-windows-native:
+    name: Windows 11 Native (Rust + WinUI 3 / Win2D)
+    runs-on: windows-latest
+    timeout-minutes: 25
     steps:
-    - name: 检出代码 (Checkout code)
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Embed release tag
-      if: github.ref_type == 'tag'
-      shell: bash
-      run: echo "${GITHUB_REF_NAME#v}" > VERSION
+      - name: Set up Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
 
-    - name: 配置 Python 环境 (Set up Python)
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12' # 建议与你本地开发使用的版本保持一致
+      - uses: Swatinem/rust-cache@v2
 
-    - name: Install build dependencies
-      run: python -m pip install -r requirements-build.txt
+      - name: Run Rust core & FFI unit tests
+        run: cargo test --workspace --locked
 
-    - name: Test annotation and slicing workflows
-      env:
-        QT_QPA_PLATFORM: offscreen
-        PYTHONUTF8: '1'
-      run: python -m unittest discover -s tests -v
+      - name: Build release FFI DLL
+        run: cargo build -p anomaslice-ffi --release
 
-    - name: Build single-file Windows application
-      shell: pwsh
-      run: ./build-windows.ps1 -Python (Get-Command python).Source
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
-    - name: Verify Windows update and restart
-      run: python tests/check_update_install.py dist/AnomaSlice.exe
+      - name: Run .NET P/Invoke & ViewModel integration tests (5200x5200 & 1500+ images)
+        run: dotnet test apps/windows/AnomaSlice.Interop.Tests/AnomaSlice.Interop.Tests.csproj -c Release --logger "console;verbosity=normal"
 
-    - name: Upload single-file application
-      uses: actions/upload-artifact@v4
-      with:
-        name: AnomaSlice-Windows-x64
-        path: dist/AnomaSlice.exe
-        if-no-files-found: error
+      - name: Set up Visual Studio MSBuild for Windows App SDK / WinUI 3
+        uses: microsoft/setup-msbuild@v2
 
-  build-macos:
-    name: Build macOS (${{ matrix.arch }})
+      - name: Publish self-contained Windows installer
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+          }
+          ./apps/windows/package.ps1
+
+      - name: Verify unattended installation and removal
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\AnomaSliceTest"
+          $install = Start-Process ./dist/AnomaSlice-Windows-x64-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -or !(Test-Path "$dir\AnomaSlice.exe")) { throw 'Install failed' }
+          $env:ANOMASLICE_TEST_IMAGE = "$PWD\assets\UI-demo.png"
+          $app = Start-Process "$dir\AnomaSlice.exe" -WorkingDirectory $dir -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode) {
+            Get-Content "$env:TEMP\AnomaSlice-smoke.log" -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue |
+              Where-Object Message -Match 'AnomaSlice' | Select-Object -ExpandProperty Message
+            throw "Installed smoke test failed $($app.ExitCode)"
+          }
+          $remove = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -WindowStyle Hidden -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path "$dir\AnomaSlice.exe")) { throw 'Uninstall failed' }
+
+      - name: Upload Windows 11 Native Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnomaSlice-Native-Windows-x64
+          path: dist/AnomaSlice-Windows-x64-Setup.exe
+          if-no-files-found: error
+
+  build-macos-native:
+    name: macOS Native (${{ matrix.arch }} · Rust + SwiftUI/AppKit)
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
             arch: arm64
+            rust_target: aarch64-apple-darwin
           - runner: macos-15-intel
             arch: x86_64
+            rust_target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Embed release tag
-        if: github.ref_type == 'tag'
-        run: echo "${GITHUB_REF_NAME#v}" > VERSION
-      - uses: actions/setup-python@v5
+
+      - name: Set up Rust stable (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements-build.txt
-      - name: Test annotation and slicing workflows
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust core & FFI unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build, sign, and smoke-test native SwiftUI + AppKit .app bundle
         env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -v
-      - name: Test trackpad interaction on Cocoa
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: python -m unittest discover -s tests -p test_bbox_canvas.py -k test_mac_ -v
-      - name: Test category editing on Cocoa
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: python -m unittest discover -s tests -p test_label_dialog.py -v
-      - name: Build and test the Mac application
-        run: bash build-macos.sh
-      - name: Verify Mac update and restart
-        run: python tests/check_update_install.py dist/AnomaSlice-macOS-${{ matrix.arch }}.zip
-      - uses: actions/upload-artifact@v4
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: bash apps/macos/build-macos-native.sh
+
+      - name: Install PKG on the ephemeral runner and smoke-test the installed app
+        run: |
+          sudo installer -pkg "dist/AnomaSlice-macOS-${{ matrix.arch }}.pkg" -target /
+          /Applications/AnomaSlice.app/Contents/MacOS/AnomaSlice --smoke-test
+
+      - name: Upload macOS Native Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: AnomaSlice-macOS-${{ matrix.arch }}
-          path: dist/AnomaSlice-macOS-${{ matrix.arch }}.zip
+          name: AnomaSlice-Native-macOS-${{ matrix.arch }}
+          path: dist/AnomaSlice-macOS-${{ matrix.arch }}.pkg
           if-no-files-found: error
           compression-level: 0
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [build-windows, build-macos]
+    name: Publish stable 2.x installers
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v2.')
+    needs: [build-windows-native, build-macos-native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -106,16 +133,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: AnomaSlice-Native-*
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          name: AnomaSlice ${{ github.ref_name }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
-          make_latest: 'true'
-          fail_on_unmatched_files: true
-          files: |
-            dist/AnomaSlice.exe
-            dist/AnomaSlice-macOS-arm64.zip
-            dist/AnomaSlice-macOS-x86_64.zip
+      - name: Check versions, create checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          [[ "$version" =~ ^2[.][0-9]+[.][0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$version"
+          grep -Fx "version = \"$version\"" Cargo.toml
+          grep -F "v$version " RELEASE_NOTES.md
+          cd dist
+          files=(AnomaSlice-Windows-x64-Setup.exe AnomaSlice-macOS-arm64.pkg AnomaSlice-macOS-x86_64.pkg)
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "AnomaSlice $GITHUB_REF_NAME" --notes-file ../RELEASE_NOTES.md "${files[@]}" SHA256SUMS.txt
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

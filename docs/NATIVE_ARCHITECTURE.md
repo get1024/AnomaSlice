@@ -36,7 +36,7 @@ apps/
     Sources/AnomaSliceMac/              # SwiftUI NavigationSplitView 毛玻璃界面 + AppKit 触控板画布
     build-macos-native.sh               # macOS 原生 .app 打包、签名与 --smoke-test 自动校验脚本
 .github/workflows/
-  native-preview.yml                    # 双端原生 CI（自动构建 Windows WinUI 3 与 macOS arm64/x86_64 产物）
+  release.yml                    # 双端原生 CI（自动构建 Windows WinUI 3 与 macOS arm64/x86_64 产物）
 ```
 
 ---
@@ -83,7 +83,7 @@ dotnet test apps\windows\AnomaSlice.Interop.Tests\AnomaSlice.Interop.Tests.cspro
 
 运行 bash apps/macos/build-macos-native.sh，得到 dist/AnomaSlice-macOS-arm64.pkg 或 dist/AnomaSlice-macOS-x86_64.pkg。默认只为应用做临时签名。正式构建时在钥匙串中准备两种 Developer ID 证书及私钥，将 MAC_APP_IDENTITY、MAC_INSTALLER_IDENTITY 分别设为 Application 和 Installer 身份，NOTARY_PROFILE 设为 notarytool 钥匙串配置名称。脚本提交安装包公证、附加票据并验证。
 
-公开 CI 没有上述身份。它会测试安装和启动，Windows 另测卸载。推送到 main、feat/rust-native 或 v2.* 标签会触发原生打包。Qt 的旧版工作流保留 v1.* 标签和手动入口。
+公开 CI 没有上述身份。它会测试安装和启动，Windows 另测卸载。推送到 main、feat/rust-native 或 v2.* 标签会触发原生打包。仅 v2.x.x 正式标签在三项安装验证全部通过后发布 GitHub Release。发布前同步更新 Cargo.toml、Cargo.lock、VERSION 和 RELEASE_NOTES.md。
 
 ## 4. 性能复测
 

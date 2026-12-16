@@ -509,9 +509,9 @@ pub fn select_github_release(
 
     let arch = arch_name.to_lowercase();
     let expected_name = match (os_name, arch.as_str()) {
-        ("windows" | "win32", "amd64" | "x86_64") => "AnomaSlice.exe".to_string(),
-        ("macos" | "darwin", "arm64" | "aarch64") => "AnomaSlice-macOS-arm64.zip".to_string(),
-        ("macos" | "darwin", "x86_64") => "AnomaSlice-macOS-x86_64.zip".to_string(),
+        ("windows" | "win32", "amd64" | "x86_64" | "x64") => "AnomaSlice-Windows-x64-Setup.exe".to_string(),
+        ("macos" | "darwin", "arm64" | "aarch64") => "AnomaSlice-macOS-arm64.pkg".to_string(),
+        ("macos" | "darwin", "x86_64") => "AnomaSlice-macOS-x86_64.pkg".to_string(),
         _ => {
             return Err(AnomaError::validation(format!(
                 "当前系统尚无对应的更新包（{os_name}, {arch_name}）。"
@@ -567,4 +567,30 @@ pub fn select_github_release(
         sha256: hex_sha.to_lowercase(),
         url: expected_url,
     }))
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn selects_native_installers_only_for_newer_stable_versions() {
+        for (os, arch, name) in [
+            ("windows", "x64", "AnomaSlice-Windows-x64-Setup.exe"),
+            ("darwin", "arm64", "AnomaSlice-macOS-arm64.pkg"),
+            ("macos", "x86_64", "AnomaSlice-macOS-x86_64.pkg"),
+        ] {
+            let release = serde_json::json!({
+                "tag_name": "v2.0.1", "draft": false, "prerelease": false,
+                "assets": [{
+                    "name": name, "state": "uploaded", "size": 123,
+                    "digest": format!("sha256:{}", "a".repeat(64)),
+                    "browser_download_url": format!("https://github.com/get1024/AnomaSlice/releases/download/v2.0.1/{name}")
+                }]
+            });
+            let asset = select_github_release(&release, "2.0.0", os, arch).unwrap().unwrap();
+            assert_eq!(asset.asset_name, name);
+            assert!(select_github_release(&release, "2.0.1", os, arch).unwrap().is_none());
+        }
+    }
 }

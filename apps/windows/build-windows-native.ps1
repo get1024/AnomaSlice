@@ -18,12 +18,14 @@ try {
         $msbuildPath = & $vswhere -latest -prerelease -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
     }
 
-    if ($hasMsvcLink -or $msbuildPath) {
+    if ($hasMsvcLink -or (Test-Path "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe")) {
         cargo build -p anomaslice-ffi --release
     } else {
         Write-Host "MSVC link.exe not found; compiling Rust FFI via stable-x86_64-pc-windows-gnu..."
         cargo +stable-x86_64-pc-windows-gnu build -p anomaslice-ffi --release
     }
+
+    if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
 
     Write-Host "2/3 Running .NET Interop & ViewModel tests against anomaslice_ffi.dll..."
     dotnet test apps\windows\AnomaSlice.Interop.Tests\AnomaSlice.Interop.Tests.csproj -c $Configuration --logger "console;verbosity=normal"
@@ -32,7 +34,7 @@ try {
     if (-not $SkipWinUI) {
         if (-not $msbuildPath) {
             Write-Warning "Visual Studio MSBuild (Windows App SDK PRI/XAML compiler) is not installed on this machine."
-            Write-Warning "Install Visual Studio 2022 Build Tools with Windows App SDK / WinUI workload to compile AnomaSlice.WinUI locally, or use GitHub Actions (.github/workflows/native-preview.yml)."
+            Write-Warning "Install Visual Studio 2022 Build Tools with Windows App SDK / WinUI workload to compile AnomaSlice.WinUI locally, or use GitHub Actions (.github/workflows/release.yml)."
             return
         }
         Write-Host "3/3 Building Windows 11 WinUI 3 + Win2D application via MSBuild..."

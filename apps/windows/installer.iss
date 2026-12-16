@@ -2,6 +2,7 @@
 AppId=io.github.get1024.anomaslice.native
 AppName=AnomaSlice
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 DefaultDirName={localappdata}\Programs\AnomaSlice
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes

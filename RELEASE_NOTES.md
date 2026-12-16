@@ -1,15 +1,19 @@
-## v1.12.0 — 一键清除当前图标签与空标签自动删文件
+## v2.0.0 正式版
 
-- 新增左侧 **清除当前图标签** 按钮，可一键清空当前图片的全部可编辑框（不影响只读对照标签及其他图片），并支持 **Ctrl+Z**（Mac 为 **⌘Z**）随时撤回。
-- 当当前图片剩余 0 个可编辑框时，保存（**Ctrl+S**）或切图自动保存（**A / D** / 下拉切图）将自动删除对应的 `.xml` 或 `.txt` 标签文件，不再生成或保留 `Count=0` / 空文件。
-- 删除标签文件同样具备文件锁与并发修改保护；删除后仍可通过撤销并再次保存无损恢复原文件内容与元数据。
+AnomaSlice 从 2.0 起采用 Rust 图像引擎与双端原生界面，停止维护和发布 Qt 1.x。
 
-| 电脑 | 下载文件 |
+- macOS 使用 SwiftUI 和 AppKit，支持拖入数据、搜索图片和收起右侧检查器。
+- Windows 使用 WinUI 3 和 Win2D，新增系统文件选择器、画布导航栏和局部纹理更新。
+- 大图预览并行生成。切图标记只记录变化区域，调节掩膜透明度时复用纹理。
+
+### 安装与升级
+
+| 系统 | 安装包 |
 | --- | --- |
-| Windows x64 | `AnomaSlice.exe` |
-| Mac · Apple 芯片（M 系列） | `AnomaSlice-macOS-arm64.zip` |
-| Mac · Intel 处理器 | `AnomaSlice-macOS-x86_64.zip` |
+| Windows x64 | [AnomaSlice-Windows-x64-Setup.exe](https://github.com/get1024/AnomaSlice/releases/download/v2.0.0/AnomaSlice-Windows-x64-Setup.exe) |
+| macOS 14+ · Apple 芯片 | [AnomaSlice-macOS-arm64.pkg](https://github.com/get1024/AnomaSlice/releases/download/v2.0.0/AnomaSlice-macOS-arm64.pkg) |
+| macOS 14+ · Intel | [AnomaSlice-macOS-x86_64.pkg](https://github.com/get1024/AnomaSlice/releases/download/v2.0.0/AnomaSlice-macOS-x86_64.pkg) |
 
-Windows 下载后双击 EXE。Mac 需要 macOS 14 或更新版本，解压 ZIP 后将 `AnomaSlice.app` 拖入「应用程序」。两个平台均无需安装 Python。
+从 1.x 升级时，请先保存工作并关闭旧版，手动下载对应安装包。无需安装 Python 或 .NET。Windows 安装后从开始菜单启动，Mac 安装后从“应用程序”启动。请保留原工程备份。
 
-Mac 版使用 ⌘S 保存、⌘Z 撤销，支持用笔记本的 Delete 键删除选中的框。若首次打开时系统提示无法验证开发者，应用尚未经 Apple 公证，请参阅 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。
+Windows 安装包尚未做受信任的代码签名，macOS 安装包尚未通过 Apple 公证。系统可能提示或阻止运行。可用同页的 SHA256SUMS.txt 核对安装包。

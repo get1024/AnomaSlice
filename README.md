@@ -1,188 +1,26 @@
-# AnomaSlice — Windows 和 macOS 图片标注与切图
+# AnomaSlice 2.x
 
-## 原生版 2.0 预览
+用于图片框选标注、标签对照和切图分类的原生桌面应用。两端共用 Rust 引擎，Windows 使用 WinUI 3 与 Win2D，macOS 使用 SwiftUI 与 AppKit。
 
-在 [原生版构建记录](https://github.com/get1024/AnomaSlice/actions/workflows/native-preview.yml?query=branch%3Amain) 选择通过的构建，下载对应系统的 Artifact 并解压。Windows x64 运行 Setup.exe，macOS 14 及以上选择 Apple 芯片 arm64 或 Intel x86_64 的 pkg。当前公开构建没有受信任的发布者签名，macOS 包未经 Apple 公证，系统可能提示或阻止打开。
+## [下载最新正式版](https://github.com/get1024/AnomaSlice/releases/latest)
 
-macOS 支持拖入图片、目录或标签。左栏搜索图片，右侧检查器管理标注框和切图参数。⌘0 适应窗口，⌥⌘I 显示或隐藏检查器。Windows 的图片导航和适应窗口位于画布上方。
-
-[原生版构建、签名和性能测试](docs/NATIVE_ARCHITECTURE.md)
-
-## Qt 1.x 版使用说明
-
-以下内容适用于旧版 Qt 桌面应用，支持人工框选标注与切图分类。所有数据保存在本机。
-图片读写、裁剪和绘制均使用 Qt。在线更新使用 HTTPS 和随应用打包的根证书。
-
-## 下载与运行
-
-从 [GitHub Releases](https://github.com/get1024/AnomaSlice/releases/latest) 下载适合你电脑的版本，无需安装 Python 或 Conda。
-
-| 系统 | 下载最新版 | 安装方式 |
-| --- | --- | --- |
-| Windows x64 | [AnomaSlice.exe](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice.exe) | 双击运行，也可将单个 EXE 复制到其他 Windows x64 电脑。 |
-| Mac · Apple 芯片 | [arm64 ZIP](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice-macOS-arm64.zip) | 解压，将 `AnomaSlice.app` 拖入「应用程序」。 |
-| Mac · Intel 处理器 | [x86_64 ZIP](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice-macOS-x86_64.zip) | 解压，将 `AnomaSlice.app` 拖入「应用程序」。 |
-
-Mac 版要求 macOS 14 或更新版本。在苹果菜单 →「关于本机」查看芯片或处理器。文中的 Ctrl 快捷键在 Mac 上使用 ⌘，例如 ⌘S 保存。
-
-Mac 构建尚未经 Apple 公证。首次打开时如果系统提示无法验证开发者，请先核对下载来源，再按 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)操作。
-
-从 v1.9.0 起，选择 **帮助 → 检查更新…** 即可查询 GitHub 最新正式版。发现新版时，点击“下载并重启更新”。软件按当前安装的系统和架构下载对应的 EXE 或 Mac 应用，校验 SHA-256 后在原位置更新并重启。安装目录需要可写。使用 v1.8.0 或更早版本时，请先从本页下载新版一次。
-
-## 框选标注（默认模式）
-
-1. 点击 **打开数据集…**（Ctrl+I），选择图片文件夹。应用会列出其中及子目录里的图片。要打开单张图片或已有缺陷标签（XML / YOLO TXT），点击“选文件夹”右侧的小箭头选文件。首次标注时，可在 **可编辑标签** 一栏选择空文件夹，用来保存新标注。留空时会自动匹配图片旁、`xml/`、`labels/`、`txt/` 或标准 YOLO `images/` + `labels/` 目录中的文件。
-2. 已有 XML 或 YOLO TXT 中的缺陷框直接显示在原图上。用图片下拉列表或“上一张 / 下一张”切换图片。**滚轮**缩放，**右键拖动**平移。
-3. **左键拖动**新增矩形框，输入完整别名会自动确认类别。输入自由文本后按 **Enter** 确认，按 **Esc** 取消正在输入的框。
-4. **双击**框修改标签，**单击**框后按 **Delete** 删除，或点击左侧 **清除当前图标签** 一键清空当前图片的全部可编辑标签（可按 **Ctrl+Z** 撤回）。框重叠时可通过左侧编号列表选中指定框。
-5. **A** 上一张，**D** 下一张。快捷键、按钮和图片下拉列表切图时，都会先将当前图片的标注修改同步到对应标签文件；若当前图片标签数为 0，则会删除对应的已有标签文件（不生成空文件）。保存失败会停在当前图片，可以修复问题后重试。**Ctrl+S** 可随时保存，**Ctrl+Z** 撤回，**Ctrl+Shift+Z** 重做。切换到切图模式或关闭窗口时，仍会提示处理未保存的标注。
-
-使用 **Mac 触控板**时，双指一起滑动可平移图片，双指张开放大、捏合缩小。开启 macOS 的“三指拖移”后，三指拖动即可画框。
-
-“缺陷种类与别名”默认使用 Defect 模型的四个类别。
-
-| 写入 XML 的类别 | 编号别名 | 英文别名 |
-| --- | --- | --- |
-| 掉漆 | `1` | `drop_paint` |
-| 划痕 | `2` | `scratch` |
-| 污渍 | `3` | `stain` |
-| 其他 | `4` | `other` |
-
-新增或改名时，输入 `2` 或 `scratch` 会自动确认“划痕”。别名按完整文本匹配，区分大小写。若自定义别名同时是另一个别名或类别名的开头，停顿片刻可确认短别名，继续输入可选长名称。直接输入 `待定1` 等自由文本只会给当前框命名。已有框保留原标签。
-
-要设置常用类别，打开“缺陷种类与别名”，每行填写一个类别，多个别名用逗号分隔。直接打开图片、XML 或文件夹时共用全局类别表。通过“打开工程”进入的工程可以单独设置类别，点击“保存”即写入该工程。浏览图片、导入旧标注或确认框标签都不会向类别表添加条目。
-
-升级时，原样使用旧默认四类的工程和全局设置会自动改用 1–4。自定义映射继续生效，更早的无版本类别表会补齐尚未占用的默认项。要手动采用上表的编号，点击“恢复默认四类”，核对后点击“保存”。
-
-点击类别名或别名即可编辑。用“添加种类”新增一行；要删除类别，勾选对应行左侧的复选框，再点“移除所选种类”和“保存”。也可以保存空类别表。
-
-### 导出标注图片和缺陷裁剪图
-
-打开数据集，在窗口顶部或“文件”菜单点击 **导出图片或缺陷裁剪图…**。选择输出目录，再选择 **1 号标签 · 可编辑标签**、**2 号标签 · 只读对照标签** 或 **两份标签**。打开对照数据后可以导出只读对照标签。
-
-| 导出内容 | 输出结果 |
+| 系统 | 安装包 |
 | --- | --- |
-| 当前图片 | 当前浏览图的原始分辨率 PNG，包含已确认但尚未写入 XML 的编辑。 |
-| 全部图片 | 当前图片列表中每张图各导出一张 PNG，包含尚未浏览的图片。 |
-| 指定缺陷裁剪图 | 勾选当前图片中的一个或多个框，或按完整类别名从整个数据集筛选。 |
-| 全部缺陷裁剪图 | 所选来源中的每个有效缺陷框各导出一张裁剪图。 |
+| Windows x64 | [AnomaSlice-Windows-x64-Setup.exe](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice-Windows-x64-Setup.exe) |
+| macOS 14+ · Apple 芯片 | [AnomaSlice-macOS-arm64.pkg](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice-macOS-arm64.pkg) |
+| macOS 14+ · Intel | [AnomaSlice-macOS-x86_64.pkg](https://github.com/get1024/AnomaSlice/releases/latest/download/AnomaSlice-macOS-x86_64.pkg) |
 
-裁剪范围取缺陷框与原图的交集。勾选当前图片中的框时，可以用可编辑标签的框确定裁剪范围，再只绘制这个区域中的对照框。可编辑标签用实线，只读对照标签用青色虚线。批量导出全部缺陷且绘制两个来源时，两份标签中重合的框各自生成一份裁剪图。
+从 1.x 升级请保存工作、关闭旧版并手动安装。1.x 已停止维护。当前安装包没有受信任的发布者签名，Mac 版未经 Apple 公证，系统可能提示或阻止运行。请核对发布页附带的 SHA256SUMS.txt。
 
-PNG 直接写入所选目录。文件名包含图片序号，裁剪图还包含来源、框编号和类别。遇到同名文件会追加 ` (2)`、` (3)` 等序号。
+## 使用
 
-### 同图查看可编辑标签和只读对照标签
+打开图片、目录或 XML / YOLO 标签后，拖动鼠标框选，输入类别或别名。打开时可以另选只读标签用于对照。切换到切图分类模式后，可调整切片大小、步长和面积阈值，逐格标记并导出。
 
-在 **打开数据集…** 中选择图片文件夹，并将用来对照的 XML 或 YOLO TXT 文件夹填入 **只读对照标签**。可编辑标签和只读对照标签各自独立支持 XML 与 YOLO TXT，也可以混用。已打开数据集时，再次按 Ctrl+I 可更换对照文件夹，保留当前图片、已编辑的框和工程。
+- Windows 从开始菜单启动。Ctrl+I 打开数据集，Ctrl+S 保存标签。导航和适应窗口位于画布上方。
+- macOS 从“应用程序”启动。支持拖入数据和在侧栏搜索图片。⌘I 打开，⌘S 保存，⌘0 适应窗口，⌥⌘I 显示或隐藏检查器。
 
-| 文件布局 | 可编辑标签 | 只读对照标签 |
-| --- | --- | --- |
-| 可编辑标签在图片旁或 `xml/`、`labels/` 目录中 | 留空，自动查找 | 选择对照文件或文件夹 |
-| 对照标签在图片旁或 `xml/`、`labels/` 目录中 | 选择可编辑文件或文件夹 | 留空，自动查找 |
-| 两份标签均独立存放 | 选择可编辑文件或文件夹 | 选择对照文件或文件夹 |
+## 开发与发布
 
-左侧列表、双击改标签、删除、撤销和 **Ctrl+S** 只作用于可编辑标签。画布上的青色虚线框标有“对照”。对于子目录里的图片，独立标签目录可以采用相同的子目录结构，也可以平铺存放主名唯一的标签文件。选择单个标签文件时，应用按唯一同名图片定位。要绑定异名标签，可以直接选择起始图片。
+[原生版构建、签名和性能测试](docs/NATIVE_ARCHITECTURE.md) · [自动构建](https://github.com/get1024/AnomaSlice/actions/workflows/release.yml)
 
-缺少对照标签的图片也可标注。可编辑标签目录可以是空文件夹，首次保存某张图片的标注时会按该图片的相对路径创建同名标签（空文件夹默认创建 XML；若目录已有 TXT 标签且无 XML，则创建 TXT）。未指定可编辑目录且未匹配到标签时，默认写入图片目录的 `xml/` 子目录（标准 YOLO `images/` + `labels/` 数据集写入对应的 `labels/` 子目录）。工程另存为会记住两个来源。
-
-### 数据集缺陷检出率
-
-将人工审核结果作为可编辑标签（GT）、模型预测作为只读对照标签时，界面顶部显示整个图片列表的**缺陷检出率 = 正确匹配数 ÷ 人工标注缺陷总数 = TP ÷ (TP + FN)**，同时列出漏检（FN）和多检（FP）。打开数据集时会统计尚未浏览的图片。确认新增框、删除、撤销或放弃修改后，页面立即更新，无需先保存标签。
-
-默认选择 **有交集**。同图的 GT 框与预测框只要有正面积交集即可配对，类别可以不同，仅边缘接触不计。需要复现三档置信度的合并评测时，选择 **小框覆盖率 ≥ 50%**。小框覆盖率为两框交集面积除以两框中较小的面积，恰好 50% 计入。两种模式都直接使用当前预测 XML 中的候选框。
-
-每个 GT 和每个预测最多各参与一次匹配。多种配对都可行时，先取匹配数最多的方案，再取小框覆盖率总和最高的方案。未匹配的 GT 计为漏检，未匹配的预测（含重复报框）计为多检。全数据集没有 GT 时，检出率显示“—”。如有 XML 无法读取，界面会显示受影响的图片数。
-
-### XML 与 YOLO TXT 标签的查找和保存
-
-```text
-部件/                      dataset/
-  样本01.bmp                 images/
-  xml/                         test/
-    样本01.xml                   样本01.bmp
-                             labels/
-                               test/
-                                 样本01.txt
-```
-
-应用识别图片旁、`xml/`、`labels/`、`txt/` 子目录以及标准 YOLO `images/` + `labels/` 镜像目录中的同名标注。如果图片与标签分目录存放，打开共同上级文件夹，也可按唯一同名关系配对。匹配有歧义（含同名 XML 与 TXT 并存）时，界面会显示原因。
-
-打开已有 XML 或 TXT 后，保存会原地更新该文件；当当前图片剩余 0 个框时，保存或切图会自动删除对应的标签文件（撤销后再次保存可恢复原文件及元数据）。首次标注的图片会在保存非空框时按格式生成对应标签文件。已有的旧版 `.annotations.json` 或工程内嵌框可以在缺少标签文件时读入，下一次保存即写出目标格式。
-
-- **XML 格式**：沿用现场的 `DefectDetection` 格式。框使用原图像素坐标 `x, y, width, height`。保存更新 `Count` 和剩余框的 `index`，保留 `RawCount`、检测置信度及扩展字段。新建 XML 的 `RawCount` 为 0。人工新框带有 `source="manual"`，置信度留空。
-- **YOLO TXT 格式**：每行一个框，支持标准 5 列归一化坐标 `class_id cx cy w h` 及含置信度的 6 列 `class_id cx cy w h confidence`，空文件表示无缺陷。类别编号优先按邻近的 `classes.txt` 或 `dataset.yaml` / `data.yaml` 中的 `names` 映射，缺省时按“缺陷种类与别名”的 0-based 顺序映射（默认 `0 掉漆、1 划痕、2 污渍、3 其他`），超出范围的编号以数字原样显示。保存时保留未改动行的原始文本与置信度；若标签无法映射为非负整数编号，保存会提示修改并留在当前图片。
-
-## 切图分类
-
-顶部切换到“切图分类”，设置 Patch 宽高、步长及分类阈值。
-
-1. 逐个查看网格单元，点击“有缺陷 / 无缺陷”完成人工标注。
-2. 完成后点击“切分”，或按 Enter 切分并进入下一张。
-3. 程序按设置尺寸裁切小图，被标为缺陷的面积比例超过阈值时保存到 `Abnormal`，否则保存到 `Normal`。
-4. 右侧查看结果，可右键将小图移到另一类别。
-
-人工检查单元由步长决定，导出小图由 Patch 宽高决定，导出小图可以重叠。
-
-重新打开含原图的数据集时，程序会跳过带有应用标记的新切图。要单独浏览切图，可直接选择切图文件或打开切图输出目录。
-
-同一数据集里，如果两张原图的主文件名相同，切图文件名会附加各自的源路径标识。右侧图库按此标识显示对应结果。旧版产生的同名切图仍保留在原目录，可重新切分以区分来源。主文件名唯一时，继续使用 `原图名_x_y.png`。
-框选标签与切图掩膜独立保存。支持中文文件路径和原有 1.0 / 1.1 工程文件。
-
-切图模式下，**A / D** 也能切换大图。切换时会把修改过的掩膜保存到当前工程。尚未建立工程时，首次带着掩膜修改切图会请你选择工程保存位置。取消选择或写入失败都会停留在原图。`Ctrl+S` 保存工程，`Ctrl+O` 打开工程，`Ctrl+I` 打开数据集。
-
-## 代码结构
-
-| 模块 | 职责 |
-| --- | --- |
-| `main.py` | 应用入口 |
-| `app_window.py` | 界面和工作流程协调 |
-| `image_canvas.py` | Qt 图片显示、网格和切图掩膜 |
-| `patch_gallery.py` | 当前图片的切图缩略图、预览及分类移动 |
-| `bbox_canvas.py` | 框选、平移、缩放和标签输入 |
-| `image_dataset.py` | 图片发现、导出结果识别及同名 XML / TXT 配对 |
-| `xml_annotations.py` | 缺陷 XML 读写、原子保存及并发修改检查 |
-| `yolo_annotations.py` | YOLO TXT 读写、类别映射及无损编辑 |
-| `annotation_store.py` | 类别与别名校验、旧版 JSON 标注兼容 |
-| `project_store.py` | 工程读写和兼容性校验 |
-| `json_storage.py` | 工程、设置和旧版标注共用的 JSON 原子写入 |
-| `slicer.py` | Qt 原生裁切、覆盖比例计算和导出 |
-| `label_dialog.py` | 类别与别名编辑界面 |
-
-## 从源码运行与构建
-
-使用 Windows x64、Python 3.12：
-
-```powershell
-python -m pip install -r requirements-runtime.txt
-python main.py
-```
-
-构建单文件 Windows EXE：
-
-```powershell
-.\build-windows.ps1 -Python C:\path\to\python.exe -InstallDependencies
-```
-
-输出为 `dist/AnomaSlice.exe`。构建时排除未使用的 Qt Web、QML、多媒体和视频模块；
-单文件封装在启动时把必要的 Qt 运行库释放到系统临时目录，退出后清理。
-
-运行检查：
-
-```powershell
-$env:QT_QPA_PLATFORM = 'offscreen'
-python -m unittest discover -s tests -v
-python main.py --smoke-test
-```
-
-在 Mac 上使用 Python 3.12 构建与本机架构对应的应用：
-
-```bash
-python3.12 -m venv build/mac-venv
-source build/mac-venv/bin/activate
-python -m pip install -r requirements-build.txt
-bash build-macos.sh
-```
-
-构建脚本会解压并启动打包好的应用，检查图片编解码、标注读写、工程保存和切图导出。通过后可分发 `dist/AnomaSlice-macOS-arm64.zip` 或 `dist/AnomaSlice-macOS-x86_64.zip`。
-
-GitHub Actions 分别在 Windows、Apple 芯片 Mac 和 Intel Mac 上运行测试和打包。手动触发可下载构建产物，推送版本标签时会把三个包附到同一份 Release。
+新功能和修复只进入 2.x。正式发布使用 v2.x.x 标签，Windows 和两种 Mac 架构的安装测试通过后自动发布安装包与校验清单。
