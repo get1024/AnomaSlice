@@ -59,6 +59,7 @@ jobs:
           $dir = "$env:RUNNER_TEMP\AnomaSliceTest"
           $install = Start-Process ./dist/AnomaSlice-Windows-x64-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -or !(Test-Path "$dir\AnomaSlice.exe")) { throw 'Install failed' }
+          $env:ANOMASLICE_TEST_IMAGE = "$PWD\assets\UI-demo.png"
           $app = Start-Process "$dir\AnomaSlice.exe" -WorkingDirectory $dir -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
           if (!$app.WaitForExit(60000) -or $app.ExitCode) {
             Get-Content "$env:TEMP\AnomaSlice-smoke.log" -ErrorAction SilentlyContinue

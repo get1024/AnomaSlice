@@ -56,6 +56,16 @@ public sealed partial class MainWindow : Window
         _aliasTimer.IsRepeating = false;
         _aliasTimer.Tick += (_, _) => CommitInlineLabel();
 
+        GpuCanvas.CreateResources += (_, _) =>
+        {
+            // Device recreation invalidates every texture. Rebuild after the control is ready.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (GpuCanvas.IsLoaded && GpuCanvas.ReadyToDraw && _vm.CurrentIndex >= 0)
+                    ReloadCurrentImageTexture();
+            });
+        };
+
         _vm.PropertyChanged += (_, e) =>
         {
             DispatcherQueue.TryEnqueue(() => SyncUiFromViewModel(e.PropertyName));
@@ -68,12 +78,42 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    public void RunSmokeTestAndExit()
+    public async void RunSmokeTestAndExit()
     {
         var cat = _vm.Engine.GetCatalog();
         if (cat.Records.Count < 4)
         {
             Environment.Exit(1);
+        }
+        if (Environment.GetEnvironmentVariable("ANOMASLICE_TEST_IMAGE") is string image)
+        {
+            void Trace(string step) => File.AppendAllText(Path.Combine(Path.GetTempPath(), "AnomaSlice-smoke.log"), step + Environment.NewLine);
+            for (var i = 0; i < 100 && !GpuCanvas.ReadyToDraw; i++)
+                await Task.Delay(80);
+            if (!GpuCanvas.ReadyToDraw) throw new InvalidOperationException("Canvas not ready");
+            Trace("Opening test image");
+            await _vm.OpenDatasetAsync(image);
+            ImageListView.ItemsSource = _vm.Images;
+            for (var i = 0; i < 100 && _overviewBitmap == null; i++) await Task.Delay(80);
+            Trace("Slicing");
+            ModeCombo.SelectedIndex = 1;
+            for (var i = 0; i < 100 && _maskOverlayBitmap == null; i++) await Task.Delay(80);
+            if (_overviewBitmap == null || _maskOverlayBitmap == null || _vm.TotalCells < 2)
+                throw new InvalidOperationException("Missing image or mask texture");
+            for (ulong i = 0; i < Math.Min(12UL, _vm.TotalCells); i++)
+            {
+                RefreshMaskTexture(_vm.RecordCellDefect(i % 2 == 0));
+                GpuCanvas.Invalidate();
+                await Task.Delay(45);
+            }
+            Trace("Checking GPU pixels");
+            if (_maskOverlayBitmap == null || _maskOverlayBitmap.GetPixelBytes(0, 0, 1, 1)[2] != 255)
+                throw new InvalidOperationException("Missing marked pixel");
+            _vm.Undo();
+            RefreshMaskTexture();
+            _vm.Redo();
+            RefreshMaskTexture();
+            await Task.Delay(150);
         }
         Close();
     }
@@ -123,7 +163,7 @@ public sealed partial class MainWindow : Window
     private void ReloadCurrentImageTexture()
     {
         DisposeGpuResources();
-        if (string.IsNullOrEmpty(_vm.CurrentImagePath) || GpuCanvas.Device == null)
+        if (string.IsNullOrEmpty(_vm.CurrentImagePath) || !GpuCanvas.IsLoaded || !GpuCanvas.ReadyToDraw)
         {
             GpuCanvas.Invalidate();
             return;
@@ -166,7 +206,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshMaskTexture(MaskGridStatusDto? cell = null)
     {
-        if (_vm.Mode != WorkMode.PatchSlicing || string.IsNullOrEmpty(_vm.CurrentImagePath) || GpuCanvas.Device == null)
+        if (_vm.Mode != WorkMode.PatchSlicing || string.IsNullOrEmpty(_vm.CurrentImagePath) || !GpuCanvas.IsLoaded || !GpuCanvas.ReadyToDraw)
         {
             return;
         }
@@ -186,7 +226,9 @@ public sealed partial class MainWindow : Window
                 var pixels = buf.AsReadOnlySpan();
                 for (int y = top; y < bottom; y++)
                     pixels.Slice((y * (int)buf.Width + left) * 4, pitch).CopyTo(bytes.AsSpan((y - top) * pitch));
-                _maskOverlayBitmap.SetPixelBytes(bytes, left, top, right - left, bottom - top);
+                using var patch = CanvasBitmap.CreateFromBytes(GpuCanvas, bytes, right - left, bottom - top,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized);
+                _maskOverlayBitmap.CopyPixelsFromBitmap(patch, left, top);
                 return;
             }
             _maskOverlayBitmap?.Dispose();
