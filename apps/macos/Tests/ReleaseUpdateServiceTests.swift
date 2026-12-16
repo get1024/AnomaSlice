@@ -3,7 +3,7 @@ import Foundation
 
 @main
 struct ReleaseUpdateServiceTests {
-    static func main() throws {
+    static func main() async throws {
         for (latest, current, expected) in [
             ("v2.0.10", "2.0.9", true),
             ("v2.0.0", "2.0.0", false),
@@ -31,6 +31,23 @@ struct ReleaseUpdateServiceTests {
                 continue
             }
         }
-        print("8 release checks passed")
+        let asset = UpdateAsset(asset_name: "test.pkg", url: "", size: 3,
+                                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        for value in ["abc", "abd", "ab", "abcd"] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let stream = AsyncStream<UInt8> { stream in
+                for byte in value.utf8 { stream.yield(byte) }
+                stream.finish()
+            }
+            do {
+                try await ReleaseUpdateService.writeVerified(stream, to: url, asset: asset) { _ in }
+                let contents = try Data(contentsOf: url)
+                precondition(value == "abc" && contents == Data("abc".utf8))
+            } catch ReleaseUpdateService.CheckError.verification {
+                precondition(value != "abc")
+            }
+        }
+        print("12 update checks passed")
     }
 }

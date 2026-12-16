@@ -6,9 +6,31 @@ struct AnomaSliceMacApp: App {
     @StateObject private var store = WorkspaceStore()
 
     init() {
+        if CommandLine.arguments.contains("--update-incomplete") {
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.messageText = "更新未完成"
+                alert.informativeText = "安装已取消或未成功。可在设置中重新检查更新。"
+                alert.runModal()
+            }
+        }
         if CommandLine.arguments.contains("--smoke-test") {
             do {
                 let bridge = try AnomaEngineBridge()
+                #if arch(arm64)
+                let arch = "arm64"
+                #else
+                let arch = "x86_64"
+                #endif
+                let name = "AnomaSlice-macOS-\(arch).pkg"
+                let payload = Data("""
+                    {"tag_name":"v99.0.0","draft":false,"prerelease":false,"assets":[
+                        {"name":"\(name)","state":"uploaded","size":3,"digest":"sha256:\(String(repeating: "a", count: 64))",
+                         "browser_download_url":"https://github.com/get1024/AnomaSlice/releases/download/v99.0.0/\(name)"}
+                    ]}
+                    """.utf8)
+                let release = try ReleaseUpdateService.interpret(payload, currentVersion: ReleaseUpdateService.currentVersion)
+                guard try bridge.selectUpdate(release).asset_name == name else { exit(1) }
                 let cat = try bridge.getCatalog()
                 guard cat.records.count == 4, try bridge.resolveLabelToken("2").resolved == "划痕" else {
                     fputs("Smoke test catalog verification failed\n", stderr)
@@ -77,12 +99,14 @@ struct AnomaSliceMacApp: App {
             let idx = store.currentIndex
             let boxes = store.gtBoxes
             let engine = store.bridge
+            store.activeExports += 1
             Task.detached(priority: .userInitiated) {
                 if let res = try? engine.exportVisuals(mode: "all_images", layers: layers, directory: url.path, currentIndex: idx, currentGt: boxes) {
                     await MainActor.run {
                         store.statusMessage = "已并行导出 \(res.written) 个 PNG 文件到 \(url.lastPathComponent)"
                     }
                 }
+                await MainActor.run { store.activeExports -= 1 }
             }
         }
     }

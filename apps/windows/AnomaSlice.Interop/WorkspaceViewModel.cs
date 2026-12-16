@@ -29,6 +29,8 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _metricsCts;
 
     private MaskGridStatusDto? _maskStatus;
+    private readonly HashSet<string> _editedMasks = new();
+    public bool HasEditedMasks => _editedMasks.Count > 0;
     public bool CanUndo => Mode == WorkMode.BoundingBoxAnnotation ? _boxUndoStack.Count != 0 : _maskStatus?.CanUndo == true;
     public bool CanRedo => Mode == WorkMode.BoundingBoxAnnotation ? _boxRedoStack.Count != 0 : _maskStatus?.CanRedo == true;
     public bool CanClearMask => Mode == WorkMode.PatchSlicing && _maskStatus?.MarkedPixels > 0;
@@ -253,6 +255,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         }
 
         var result = await _session.OpenDatasetAsync(sourcePath, gtSource, predictionSource, ct);
+        _editedMasks.Clear();
         Images.Clear();
         foreach (var item in result.Images)
         {
@@ -548,6 +551,8 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     private MaskGridStatusDto UpdateMask(string action, ulong index = 0, byte value = 0)
     {
         _maskStatus = _session.MaskAction(action, CurrentImagePath, ImageWidth, ImageHeight, Stride, index, value);
+        if (_maskStatus.Dirty) _editedMasks.Add(CurrentImagePath);
+        else _editedMasks.Remove(CurrentImagePath);
         TotalCells = _maskStatus.TotalCells;
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(CanRedo));

@@ -379,6 +379,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     // MARK: - Inline Alias Auto-Confirm Editor
 
     private func openInlineEditor(text: String) {
+        store?.editingLabel = true
         aliasDebounceTask?.cancel()
         inlineField.stringValue = text
         inlineField.isHidden = false
@@ -402,6 +403,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
     }
 
     private func cancelInlineEditor() {
+        store?.editingLabel = false
         aliasDebounceTask?.cancel()
         pendingRectScene = nil
         renamingIndex = nil

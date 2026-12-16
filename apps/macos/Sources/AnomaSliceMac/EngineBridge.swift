@@ -354,6 +354,21 @@ public final class AnomaEngineBridge: @unchecked Sendable {
         }
     }
 
+    func selectUpdate(_ release: ReleaseUpdateResult) throws -> UpdateAsset {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        let request: [String: Any] = [
+            "action": "check_release", "os_name": "macos", "arch_name": arch,
+            "current_version": ReleaseUpdateService.currentVersion,
+            "release_json": try JSONSerialization.jsonObject(with: release.metadata)
+        ]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        return try json.withCString { try consumeRustJson(anomaslice_project_action_json(handle, $0)) }
+    }
+
     public func maskAction(
         action: String,
         imagePath: String,

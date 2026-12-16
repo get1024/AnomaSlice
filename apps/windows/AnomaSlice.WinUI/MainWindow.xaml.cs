@@ -45,6 +45,7 @@ public sealed partial class MainWindow : Window
     private bool _suppressListSync;
     private bool _openingDataset;
     private bool _slicing;
+    private bool _exporting;
     private bool _compact;
     private readonly WorkspacePreferences _preferences = WorkspacePreferences.Load();
 
@@ -1061,6 +1062,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                _exporting = true;
                 var dir = outDirBox.Text.Trim();
                 Directory.CreateDirectory(dir);
                 var mode = modeCombo.SelectedIndex switch
@@ -1093,6 +1095,7 @@ public sealed partial class MainWindow : Window
             {
                 await ShowMessageAsync("导出失败", ex.Message);
             }
+            finally { _exporting = false; }
         }
     }
 

@@ -20,6 +20,8 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         var cmdArgs = Environment.GetCommandLineArgs();
+        if (cmdArgs.Length == 3 && cmdArgs[1] == "--update-cache")
+            AnomaSlice.Interop.ReleaseUpdateService.CleanupPreviousInstaller(cmdArgs[2]);
         _window = new MainWindow();
         _window.Activate();
 

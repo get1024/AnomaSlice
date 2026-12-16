@@ -77,7 +77,16 @@ public sealed partial class MainWindow
         var predictions = new CheckBox { Content = "显示对照标签文字", IsChecked = _preferences.ShowPredictionText };
         var checkButton = new Button { Content = "检查更新" };
         var releases = new HyperlinkButton { Content = "GitHub 发布页 ↗", NavigateUri = ReleaseUpdateService.ReleasesUri };
-        var updateStatus = Hint("仅在你点击检查时连接 GitHub，不会自动安装。");
+        var updateStatus = Hint("仅在点击检查时连接 GitHub，确认后才会下载并安装。");
+        var install = new Button { Content = "下载并更新", Visibility = Visibility.Collapsed };
+        var cancel = new Button { Content = "取消下载", Visibility = Visibility.Collapsed };
+        var progress = new ProgressBar { Maximum = 100, Visibility = Visibility.Collapsed };
+        var notes = Hint("");
+        var warning = Hint("");
+        var discardMasks = new CheckBox { Content = "已完成切图，允许重启后丢弃未保存的掩膜", Visibility = Visibility.Collapsed };
+        UpdateAsset? asset = null;
+        CancellationTokenSource? download = null;
+        bool restarting = false;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         buttons.Children.Add(checkButton);
         buttons.Children.Add(releases);
@@ -93,6 +102,15 @@ public sealed partial class MainWindow
         body.Children.Add(Hint($"AnomaSlice    当前版本 {ReleaseUpdateService.CurrentVersion}"));
         body.Children.Add(buttons);
         body.Children.Add(updateStatus);
+        body.Children.Add(progress);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        actions.Children.Add(install);
+        actions.Children.Add(cancel);
+        body.Children.Add(warning);
+        body.Children.Add(discardMasks);
+        body.Children.Add(actions);
+        body.Children.Add(notes);
+        body.MaxWidth = 470;
         var dialog = new ContentDialog
         {
             Title = "设置",
@@ -106,6 +124,10 @@ public sealed partial class MainWindow
         {
             if (!checkButton.IsEnabled) return;
             checkButton.IsEnabled = false;
+            install.Visibility = discardMasks.Visibility = Visibility.Collapsed;
+            discardMasks.IsChecked = false;
+            asset = null;
+            notes.Text = warning.Text = "";
             updateStatus.Text = "正在检查更新…";
             releases.NavigateUri = ReleaseUpdateService.ReleasesUri;
             releases.Content = "GitHub 发布页 ↗";
@@ -118,12 +140,75 @@ public sealed partial class MainWindow
                 {
                     releases.Content = "查看新版本 ↗";
                     releases.NavigateUri = release.ReleaseUri;
+                    notes.Text = release.Notes;
+                    asset = _vm.Engine.SelectUpdate(release);
+                    warning.Text = _vm.BoxesDirty
+                        ? "更新将保存当前标注、退出并重新启动。若已清空本图，保存会删除对应标签文件。"
+                        : "下载校验通过后将退出并重新启动 AnomaSlice。";
+                    if (_vm.HasEditedMasks) discardMasks.Visibility = Visibility.Visible;
+                    install.Visibility = Visibility.Visible;
                 }
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception ex) { updateStatus.Text = ex.Message; }
             finally { if (!lifetime.IsCancellationRequested) checkButton.IsEnabled = true; }
         }
+
+        install.Click += async (_, _) =>
+        {
+            if (asset is not { } selected || download != null) return;
+            if (_openingDataset || _slicing || _exporting || _pendingBoxScene != null || _renamingBoxIndex != null)
+            {
+                updateStatus.Text = "请先完成当前编辑、数据加载或导出，再更新。";
+                return;
+            }
+            if (_vm.HasEditedMasks && discardMasks.IsChecked != true)
+            {
+                updateStatus.Text = "切图掩膜尚未保存，请先完成切图或确认丢弃掩膜。";
+                return;
+            }
+            using var source = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            download = source;
+            checkButton.IsEnabled = discardMasks.IsEnabled = false;
+            install.Visibility = Visibility.Collapsed;
+            progress.Value = 0;
+            progress.Visibility = cancel.Visibility = Visibility.Visible;
+            updateStatus.Text = "正在下载安装包…";
+            string? path = null;
+            try
+            {
+                var report = new Progress<int>(value =>
+                {
+                    if (download != source || source.IsCancellationRequested) return;
+                    progress.Value = value;
+                    updateStatus.Text = $"正在下载并校验… {value}%";
+                });
+                path = await ReleaseUpdateService.DownloadAsync(selected, report, source.Token);
+                source.Token.ThrowIfCancellationRequested();
+                if (_vm.BoxesDirty) _vm.SaveCurrentAnnotations();
+                ReleaseUpdateService.LaunchInstaller(path);
+                restarting = true;
+                dialog.Hide();
+            }
+            catch (OperationCanceledException)
+            {
+                updateStatus.Text = source.IsCancellationRequested ? "已取消下载。" : "下载超时，请重试。";
+            }
+            catch (Exception ex) { updateStatus.Text = $"更新未完成：{ex.Message}"; }
+            finally
+            {
+                download = null;
+                if (!restarting)
+                {
+                    if (path != null) ReleaseUpdateService.RemoveDownload(path);
+                    checkButton.IsEnabled = discardMasks.IsEnabled = true;
+                    progress.Visibility = cancel.Visibility = Visibility.Collapsed;
+                    install.Visibility = Visibility.Visible;
+                }
+            }
+        };
+        cancel.Click += (_, _) => download?.Cancel();
+        dialog.Closing += (_, _) => download?.Cancel();
 
         var changed = false;
         void Apply()
@@ -151,6 +236,7 @@ public sealed partial class MainWindow
             try { _preferences.Save(); }
             catch (Exception ex) { _vm.StatusMessage = $"设置仅本次生效，保存失败：{ex.Message}"; }
         }
+        if (restarting) Close();
     }
 
     private async void EditCatalogButton_Click(object sender, RoutedEventArgs e)

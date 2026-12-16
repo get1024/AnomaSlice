@@ -267,6 +267,23 @@ public sealed unsafe class AnomaEngineSession : IDisposable
         }
     }
 
+    public UpdateAsset SelectUpdate(ReleaseUpdateResult release)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            action = "check_release",
+            release_json = release.Metadata,
+            current_version = ReleaseUpdateService.CurrentVersion,
+            os_name = "windows",
+            arch_name = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString()
+        });
+        var utf8 = NativeMethods.ToNullTerminatedUtf8(payload);
+        fixed (byte* p = utf8)
+        {
+            return UnwrapEnvelope<UpdateAsset>(NativeMethods.anomaslice_project_action_json(Handle, p));
+        }
+    }
+
     public MaskGridStatusDto MaskAction(
         string action,
         string imagePath,

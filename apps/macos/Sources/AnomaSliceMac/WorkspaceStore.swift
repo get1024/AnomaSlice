@@ -92,7 +92,17 @@ public final class WorkspaceStore: ObservableObject {
     private var gtPath: String = ""
     private var undoStack: [[AnnotationBoxModel]] = []
     private var redoStack: [[AnnotationBoxModel]] = []
-    @Published private var maskStatus: MaskGridPayload?
+    var editingLabel = false
+    @Published var activeExports = 0
+    private var editedMasks: Set<String> = []
+    var hasEditedMasks: Bool { !editedMasks.isEmpty }
+    @Published private var maskStatus: MaskGridPayload? {
+        didSet {
+            guard let maskStatus else { return }
+            if maskStatus.dirty { editedMasks.insert(currentImagePath) }
+            else { editedMasks.remove(currentImagePath) }
+        }
+    }
     var canUndo: Bool { mode == .annotation ? !undoStack.isEmpty : maskStatus?.can_undo == true }
     var canRedo: Bool { mode == .annotation ? !redoStack.isEmpty : maskStatus?.can_redo == true }
     var canClearMask: Bool { mode == .slicing && (maskStatus?.marked_pixels ?? 0) > 0 }
@@ -127,6 +137,7 @@ public final class WorkspaceStore: ObservableObject {
             try engine.openDataset(sourcePath: sourcePath, gtSource: gtSource, predictionSource: predictionSource)
         }.value
 
+        editedMasks.removeAll()
         self.images = payload.images
         self.hasComparison = payload.has_comparison
         self.normalDir = payload.default_normal_dir
@@ -359,6 +370,8 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func runParallelSlice() async throws -> SliceResultPayload {
+        activeExports += 1
+        defer { activeExports -= 1 }
         let idx = currentIndex
         let pw = patchWidth
         let ph = patchHeight
