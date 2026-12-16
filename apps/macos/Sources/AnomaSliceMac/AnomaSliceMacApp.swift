@@ -308,7 +308,7 @@ struct MainWorkspaceView: View {
                     .frame(width: 84)
             }
             LabeledContent("检视步长") {
-                TextField("", value: $store.stride, format: .number)
+                TextField("", value: Binding(get: { store.stride }, set: { store.stride = max(1, $0) }), format: .number)
                     .frame(width: 84)
             }
             LabeledContent("面积阈值(%)") {
@@ -337,13 +337,15 @@ struct MainWorkspaceView: View {
                 Button("清除掩膜") { store.clearMask() }
                 Button("并行切分导出") {
                     Task {
-                        if let res = try? await store.runParallelSlice() {
+                        do {
+                            let res = try await store.runParallelSlice()
                             store.statusMessage = "切分完成 · Normal \(res.normal_paths.count) / Abnormal \(res.abnormal_paths.count)"
-                        }
+                        } catch { store.statusMessage = error.localizedDescription }
                     }
                 }
                 .buttonStyle(.borderedProminent)
             }
+            .disabled(store.images.isEmpty)
 
             Divider()
             Text("导出结果").font(.headline)

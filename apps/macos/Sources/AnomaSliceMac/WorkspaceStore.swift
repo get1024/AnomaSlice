@@ -65,7 +65,9 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var patchWidth: UInt64 = 256
     @Published public var patchHeight: UInt64 = 256
     @Published public var stride: UInt64 = 128 {
-        didSet { refreshGridStatus() }
+        didSet {
+            refreshGridStatus()
+        }
     }
     @Published public var thresholdPercent: Double = 1.0
     @Published public var maskOpacityPercent: Double = 50.0
@@ -370,7 +372,6 @@ public final class WorkspaceStore: ObservableObject {
             maskOverlayCGImage = nil
             return
         }
-        maskOverlayCGImage = nil
         maskOverlayCGImage = try? bridge.renderMaskOverlayCGImage(path: currentImagePath, maxDim: 4096, opacityAlpha: 255)
     }
 

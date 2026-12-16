@@ -5,7 +5,7 @@ try {
     $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value
     $dir = "$PWD\build\native-win"
     if (Test-Path $dir) { throw "Use a clean build/native-win directory to avoid shipping stale files." }
-    msbuild apps/windows/AnomaSlice.WinUI/AnomaSlice.WinUI.csproj /restore /t:Publish /p:SelfContained=true /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:PublishDir="$dir"
+    msbuild apps/windows/AnomaSlice.WinUI/AnomaSlice.WinUI.csproj /restore /t:Publish /p:SelfContained=true /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:PublishDir="$dir"
     if ($LASTEXITCODE) { throw 'Publish failed' }
 
     function Set-ReleaseSignature([string]$File) {
@@ -17,8 +17,8 @@ try {
     }
 
     foreach ($name in 'AnomaSlice.exe', 'AnomaSlice.dll', 'AnomaSlice.Interop.dll', 'anomaslice_ffi.dll', 'coreclr.dll') {
-        if (!(Test-Path "$dir$name")) { throw "Publish missing $name" }
-        if ($name -ne 'coreclr.dll') { Set-ReleaseSignature "$dir$name" }
+        if (!(Test-Path "$dir\$name")) { throw "Publish missing $name" }
+        if ($name -ne 'coreclr.dll') { Set-ReleaseSignature "$dir\$name" }
     }
     $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
     if (!(Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }

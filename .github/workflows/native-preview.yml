@@ -103,6 +103,11 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         run: bash apps/macos/build-macos-native.sh
 
+      - name: Install PKG on the ephemeral runner and smoke-test the installed app
+        run: |
+          sudo installer -pkg "dist/AnomaSlice-macOS-${{ matrix.arch }}.pkg" -target /
+          /Applications/AnomaSlice.app/Contents/MacOS/AnomaSlice --smoke-test
+
       - name: Upload macOS Native Artifact
         uses: actions/upload-artifact@v4
         with:

@@ -12,6 +12,8 @@ pub(super) struct Overlay {
     alpha: u8,
     max_dim: u64,
     image: Arc<DecodedImage>,
+    // At most one previous frame per engine, with the area changed since it was drawn.
+    previous: Option<(Arc<DecodedImage>, GridRect)>,
 }
 
 pub(super) struct MaskHistory {
@@ -22,6 +24,17 @@ pub(super) struct MaskHistory {
     undo: VecDeque<Patch>,
     redo: Vec<Patch>,
     pending: Option<GridRect>,
+}
+
+fn union(a: GridRect, b: GridRect) -> GridRect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    GridRect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
+    }
 }
 
 impl MaskHistory {
@@ -61,18 +74,7 @@ impl MaskHistory {
                 std::mem::swap(old, new);
             }
         }
-        self.pending = Some(if let Some(prev) = self.pending {
-            let x = prev.x.min(r.x);
-            let y = prev.y.min(r.y);
-            GridRect {
-                x,
-                y,
-                width: (prev.x + prev.width).max(r.x + r.width) - x,
-                height: (prev.y + prev.height).max(r.y + r.height) - y,
-            }
-        } else {
-            r
-        });
+        self.pending = Some(self.pending.map_or(r, |prev| union(prev, r)));
         patch
     }
 
@@ -155,12 +157,31 @@ impl MaskHistory {
             path: path.to_owned(),
             max_dim,
             alpha,
+            previous: None,
             image: Arc::new(DecodedImage {
                 width,
                 height,
                 bgra: vec![0; (width * height * 4) as usize],
             }),
         });
+        if let Some(changed) = region {
+            if Arc::strong_count(&slot.image) > 1 {
+                // Alternate buffers while the compositor holds the last frame.
+                // If both are still visible, copy on write instead.
+                if let Some((mut prior, missed)) = slot.previous.take() {
+                    if Arc::strong_count(&prior) == 1 {
+                        std::mem::swap(&mut prior, &mut slot.image);
+                        region = Some(union(missed, changed));
+                        slot.previous = Some((prior, changed));
+                    }
+                }
+                if slot.previous.is_none() {
+                    slot.previous = Some((slot.image.clone(), changed));
+                }
+            } else {
+                slot.previous = None;
+            }
+        }
         let image = Arc::make_mut(&mut slot.image);
         let (x0, x1, y0, y1) = if let Some(r) = region {
             // Use the exact same floating-point sample positions as full rendering.
@@ -206,6 +227,27 @@ impl MaskHistory {
 mod tests {
     use super::*;
     use anomaslice_core::ReviewGrid;
+    #[test]
+    fn retained_frames_match_full_redraw() {
+        let mut h = MaskHistory::new(GrayMask::new_zeroed(317, 205).unwrap());
+        let grid = ReviewGrid::new(317, 205, 43);
+        let mut cache = None;
+        let mut last = h.render(&mut cache, "a", 101, 255);
+        for i in 0..grid.len() {
+            let original = last.bgra.clone();
+            h.fill(grid.cell(i).unwrap(), (i + 1) as u8);
+            let new = h.render(&mut cache, "a", 101, 255);
+            assert_eq!(original, last.bgra);
+            assert_eq!(
+                new.bgra,
+                MaskHistory::new(h.current.clone())
+                    .render(&mut None, "a", 101, 255)
+                    .bgra
+            );
+            last = new;
+        }
+    }
+
     #[test]
     fn overlapping_cells_save_history_and_shared_buffers() {
         let grid = ReviewGrid::new(191, 139, 32);

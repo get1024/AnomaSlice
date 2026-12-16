@@ -4,6 +4,9 @@ import json
 import statistics
 import sys
 import time
+import struct
+import tempfile
+from pathlib import Path
 
 lib = c.CDLL(sys.argv[1])
 ptr = c.c_void_p
@@ -70,3 +73,32 @@ try:
     free(held[0])
 finally:
     bind("engine_free", None, ptr)(engine)
+
+
+# Fresh engine each time, warm filesystem cache. Hash the first output outside the timer.
+decode = bind("decode_overview_bgra8", ptr, ptr, c.c_char_p, c.c_uint64, ptr)
+destroy = bind("engine_free", None, ptr)
+with tempfile.TemporaryDirectory() as directory:
+    bmp = Path(directory) / "frame.bmp"
+    size = 5200
+    length = size * size * 3
+    with bmp.open("wb") as f:
+        f.write(struct.pack("<2sIHHIIiiHHIIiiII", b"BM", length + 54, 0, 0, 54,
+                            40, size, size, 1, 24, 0, length, 0, 0, 0, 0))
+        for i in range(size):
+            f.write(bytes([i % 256, 92, 167]) * size)
+    times = []
+    for i in range(5):
+        engine = bind("engine_new", ptr, c.c_uint64)(0)
+        start = time.perf_counter_ns()
+        buffer = decode(engine, str(bmp).encode(), 4096, None)
+        times.append((time.perf_counter_ns() - start) / 1e6)
+        assert buffer
+        data, count = (c.c_size_t * 2).from_address(buffer)
+        assert count == 4096 * 4096 * 4
+        if i == 0:
+            import hashlib
+            print("overview SHA256", hashlib.sha256(c.string_at(data, count)).hexdigest())
+        free(buffer)
+        destroy(engine)
+    print("BMP decode + overview 5 median ms", round(statistics.median(times), 3))
