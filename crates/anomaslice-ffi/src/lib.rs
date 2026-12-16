@@ -1035,12 +1035,16 @@ pub unsafe extern "C" fn anomaslice_catalog_action_json(
         let mut st = (*engine).state.lock().unwrap_or_else(|e| e.into_inner());
 
         match req.action.as_str() {
-            "get" => Ok(CatalogOut {
+            "get" | "preview_defaults" => Ok(CatalogOut {
                 resolved: String::new(),
                 is_alias: false,
                 has_longer_token: false,
                 color: "#49baff".to_string(),
-                records: st.catalog.to_vec(),
+                records: if req.action == "preview_defaults" {
+                    LabelCatalog::defaults().to_vec()
+                } else {
+                    st.catalog.to_vec()
+                },
             }),
             "defaults" => {
                 st.catalog = LabelCatalog::defaults();
@@ -1123,6 +1127,8 @@ struct MaskGridOut {
     cell_h: u64,
     marked_pixels: u64,
     dirty: bool,
+    can_undo: bool,
+    can_redo: bool,
 }
 
 #[no_mangle]
@@ -1188,6 +1194,8 @@ pub unsafe extern "C" fn anomaslice_mask_action_json(
             cell_h: cell.height,
             marked_pixels: marked,
             dirty,
+            can_undo: hist.can_undo(),
+            can_redo: hist.can_redo(),
         })
     }))
     .unwrap_or_else(|_| Err(AnomaError::validation("掩膜操作异常")))

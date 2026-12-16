@@ -239,9 +239,10 @@ public sealed unsafe class AnomaEngineSession : IDisposable
         }
     }
 
-    public CatalogResolveDto GetCatalog()
+    public CatalogResolveDto GetCatalog(bool previewDefaults = false)
     {
-        var utf8 = NativeMethods.ToNullTerminatedUtf8("{\"action\":\"get\"}");
+        var action = previewDefaults ? "preview_defaults" : "get";
+        var utf8 = NativeMethods.ToNullTerminatedUtf8(JsonSerializer.Serialize(new { action }));
         fixed (byte* p = utf8)
         {
             return UnwrapEnvelope<CatalogResolveDto>(NativeMethods.anomaslice_catalog_action_json(Handle, p));

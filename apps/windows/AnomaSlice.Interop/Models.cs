@@ -111,7 +111,9 @@ public sealed record MaskGridStatusDto(
     [property: JsonPropertyName("cell_w")] ulong CellW,
     [property: JsonPropertyName("cell_h")] ulong CellH,
     [property: JsonPropertyName("marked_pixels")] ulong MarkedPixels,
-    [property: JsonPropertyName("dirty")] bool Dirty
+    [property: JsonPropertyName("dirty")] bool Dirty,
+    [property: JsonPropertyName("can_undo")] bool CanUndo,
+    [property: JsonPropertyName("can_redo")] bool CanRedo
 );
 
 public sealed record SliceResultDto(

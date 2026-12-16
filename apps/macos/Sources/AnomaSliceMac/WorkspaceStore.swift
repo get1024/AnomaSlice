@@ -36,6 +36,16 @@ public final class WorkspaceStore: ObservableObject {
         }
     }
 
+    @Published var showingDatasetSheet = false
+    @Published var showingCatalogSheet = false
+    @Published var openingDataset = false
+    @Published var showBoxNumbers = UserDefaults.standard.object(forKey: "showBoxNumbers") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showBoxNumbers, forKey: "showBoxNumbers") }
+    }
+    @Published var showPredictionText = UserDefaults.standard.object(forKey: "showPredictionText") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showPredictionText, forKey: "showPredictionText") }
+    }
+
     @Published public var images: [DatasetItemModel] = []
     @Published public var currentIndex: Int = -1
     @Published public var currentImagePath: String = ""
@@ -82,6 +92,10 @@ public final class WorkspaceStore: ObservableObject {
     private var gtPath: String = ""
     private var undoStack: [[AnnotationBoxModel]] = []
     private var redoStack: [[AnnotationBoxModel]] = []
+    @Published private var maskStatus: MaskGridPayload?
+    var canUndo: Bool { mode == .annotation ? !undoStack.isEmpty : maskStatus?.can_undo == true }
+    var canRedo: Bool { mode == .annotation ? !redoStack.isEmpty : maskStatus?.can_redo == true }
+    var canClearMask: Bool { mode == .slicing && (maskStatus?.marked_pixels ?? 0) > 0 }
     private var metricsCancelToken: CancelTokenHandle?
 
     private var datasetMatched: Int = 0
@@ -249,8 +263,7 @@ public final class WorkspaceStore: ObservableObject {
             selectedBoxIndex = nil
             onBoxesMutated()
         } else if !currentImagePath.isEmpty {
-            _ = try? bridge.maskAction(action: "undo", imagePath: currentImagePath, width: imageWidth, height: imageHeight, stride: stride)
-            refreshMaskOverlay()
+            applyMaskAction("undo")
         }
     }
 
@@ -262,8 +275,7 @@ public final class WorkspaceStore: ObservableObject {
             selectedBoxIndex = nil
             onBoxesMutated()
         } else if !currentImagePath.isEmpty {
-            _ = try? bridge.maskAction(action: "redo", imagePath: currentImagePath, width: imageWidth, height: imageHeight, stride: stride)
-            refreshMaskOverlay()
+            applyMaskAction("redo")
         }
     }
 
@@ -313,7 +325,7 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func recordCell(isDefect: Bool) {
-        guard !currentImagePath.isEmpty else { return }
+        guard currentCellIndex < totalCells, !currentImagePath.isEmpty else { return }
         if let st = try? bridge.maskAction(
             action: "fill_cell",
             imagePath: currentImagePath,
@@ -323,6 +335,7 @@ public final class WorkspaceStore: ObservableObject {
             cellIndex: currentCellIndex,
             value: isDefect ? 255 : 0
         ) {
+            maskStatus = st
             totalCells = st.total_cells
             if currentCellIndex < totalCells {
                 currentCellIndex += 1
@@ -332,9 +345,17 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func clearMask() {
-        guard !currentImagePath.isEmpty else { return }
-        _ = try? bridge.maskAction(action: "clear", imagePath: currentImagePath, width: imageWidth, height: imageHeight, stride: stride)
-        refreshMaskOverlay()
+        guard canClearMask else { return }
+        applyMaskAction("clear")
+    }
+
+    private func applyMaskAction(_ action: String) {
+        do {
+            maskStatus = try bridge.maskAction(action: action, imagePath: currentImagePath,
+                                               width: imageWidth, height: imageHeight, stride: stride)
+            if action == "clear" { currentCellIndex = 0 }
+            refreshMaskOverlay()
+        } catch { statusMessage = error.localizedDescription }
     }
 
     public func runParallelSlice() async throws -> SliceResultPayload {
@@ -357,14 +378,17 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     private func refreshGridStatus() {
+        maskStatus = nil
         guard !currentImagePath.isEmpty, imageWidth > 0, imageHeight > 0 else {
             totalCells = 0
             return
         }
         guard mode == .slicing else { totalCells = 0; return }
         if let st = try? bridge.maskAction(action: "init", imagePath: currentImagePath, width: imageWidth, height: imageHeight, stride: stride) {
+            maskStatus = st
             totalCells = st.total_cells
-        }
+            if currentCellIndex >= totalCells { currentCellIndex = 0 }
+        } else { totalCells = 0 }
     }
 
     private func refreshMaskOverlay() {
@@ -420,5 +444,13 @@ public final class WorkspaceStore: ObservableObject {
         if !currentImagePath.isEmpty {
             window.representedURL = URL(fileURLWithPath: currentImagePath)
         }
+    }
+}
+
+extension WorkspaceStore {
+    func saveEdits() {
+        guard currentIndex >= 0, boxesDirty else { return }
+        do { try saveCurrentAnnotations() }
+        catch { statusMessage = "保存失败：\(error.localizedDescription)" }
     }
 }

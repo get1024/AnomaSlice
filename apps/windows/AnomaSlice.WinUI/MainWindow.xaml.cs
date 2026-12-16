@@ -10,6 +10,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics.DirectX;
 using Windows.System;
@@ -42,6 +43,10 @@ public sealed partial class MainWindow : Window
     private Rect? _pendingBoxScene;
     private int? _renamingBoxIndex;
     private bool _suppressListSync;
+    private bool _openingDataset;
+    private bool _slicing;
+    private bool _compact;
+    private readonly WorkspacePreferences _preferences = WorkspacePreferences.Load();
 
     public MainWindow()
     {
@@ -70,6 +75,10 @@ public sealed partial class MainWindow : Window
         {
             DispatcherQueue.TryEnqueue(() => SyncUiFromViewModel(e.PropertyName));
         };
+
+        RootGrid.RequestedTheme = _preferences.Appearance;
+        ImageListView.ItemsSource = _vm.Images;
+        SyncUiFromViewModel(nameof(WorkspaceViewModel.Mode));
 
         Closed += (_, _) =>
         {
@@ -130,13 +139,29 @@ public sealed partial class MainWindow : Window
 
     private void SyncUiFromViewModel(string? propertyName)
     {
-        EmptyCanvas.Visibility = _vm.Images.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var hasData = _vm.Images.Count > 0;
+        var slicing = _vm.Mode == WorkMode.PatchSlicing;
+        EmptyCanvas.Visibility = hasData ? Visibility.Collapsed : Visibility.Visible;
+        SwitchDatasetButton.Visibility = hasData ? Visibility.Visible : Visibility.Collapsed;
         StatusText.Text = _vm.StatusMessage;
-        PositionLabel.Text = _vm.PositionSummary;
-        ExportTopButton.IsEnabled = _vm.Images.Count > 0;
-        RecallPanel.Visibility = _vm.HasComparison && _vm.Mode == WorkMode.BoundingBoxAnnotation
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        ToolTipService.SetToolTip(StatusText, _vm.StatusMessage);
+        PositionLabel.Text = hasData ? _vm.PositionSummary : "预览";
+        ExportMenu.IsEnabled = ExportTopButton.IsEnabled = ImageSearch.IsEnabled = FitButton.IsEnabled = hasData;
+        SaveMenu.IsEnabled = SaveXmlButton.IsEnabled = _vm.BoxesDirty;
+        PreviousButton.IsEnabled = _vm.CurrentIndex > 0;
+        NextButton.IsEnabled = _vm.CurrentIndex >= 0 && _vm.CurrentIndex + 1 < _vm.Images.Count;
+        UndoMenu.IsEnabled = UndoButton.IsEnabled = _vm.CanUndo;
+        RedoMenu.IsEnabled = RedoButton.IsEnabled = _vm.CanRedo;
+        DeleteButton.IsEnabled = _vm.SelectedBoxIndex.HasValue;
+        RunSliceButton.IsEnabled = hasData && !_slicing;
+        ClearButton.IsEnabled = slicing ? _vm.CanClearMask : _vm.GtBoxes.Count > 0;
+        NormalButton.IsEnabled = DefectButton.IsEnabled = hasData && _vm.CurrentCellIndex < _vm.TotalCells;
+        BoxCountText.Text = slicing ? "切图参数" : $"标注框 · {_vm.GtBoxes.Count}";
+        EmptyBoxes.Visibility = _vm.GtBoxes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyBoxes.Text = hasData ? "在图片上拖动以添加标注框" : "暂无标注";
+        DatasetSummaryText.Text = $"{_vm.Images.Count} 张";
+        EmptyDataset.Visibility = ImageListView.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RecallPanel.Visibility = _vm.HasComparison && !slicing ? Visibility.Visible : Visibility.Collapsed;
         RecallText.Text = _vm.RecallBadgeText;
 
         if (propertyName is null or nameof(WorkspaceViewModel.CurrentImagePath))
@@ -193,14 +218,7 @@ public sealed partial class MainWindow : Window
             StatusText.Text = $"图片解码失败：{ex.Message}";
         }
 
-        _suppressListSync = true;
-        ImageListView.SelectedIndex = _vm.CurrentIndex;
-        if (_vm.CurrentIndex >= 0 && _vm.CurrentIndex < ImageListView.Items.Count)
-        {
-            ImageListView.ScrollIntoView(ImageListView.Items[_vm.CurrentIndex]);
-        }
-        _suppressListSync = false;
-
+        SyncListSelection();
         GpuCanvas.Invalidate();
     }
 
@@ -398,7 +416,11 @@ public sealed partial class MainWindow : Window
             var b = _vm.PredictionBoxes[i];
             var screenRect = SceneRectToScreen(b.X, b.Y, b.Width, b.Height);
             ds.DrawRectangle(screenRect, predColor, 2.0f, dashStyle);
-            DrawCaptionBadge(ds, labelFormat, screenRect, $"对照 {i + 1} · {b.Label}", predColor, below: true);
+            if (_preferences.ShowPredictionText)
+            {
+                var prefix = _preferences.ShowBoxNumbers ? $"对照 {i + 1} · " : "对照 · ";
+                DrawCaptionBadge(ds, labelFormat, screenRect, prefix + b.Label, predColor, below: true);
+            }
         }
 
         for (var i = 0; i < _vm.GtBoxes.Count; i++)
@@ -409,7 +431,8 @@ public sealed partial class MainWindow : Window
             var screenRect = SceneRectToScreen(b.X, b.Y, b.Width, b.Height);
             ds.FillRectangle(screenRect, Color.FromArgb((byte)(selected ? 38 : 14), color.R, color.G, color.B));
             ds.DrawRectangle(screenRect, selected ? Colors.White : color, selected ? 3.0f : 2.0f);
-            DrawCaptionBadge(ds, labelFormat, screenRect, $"{i + 1} · {b.Label}", color, below: false);
+            var label = _preferences.ShowBoxNumbers ? $"{i + 1} · {b.Label}" : b.Label;
+            DrawCaptionBadge(ds, labelFormat, screenRect, label, color, below: false);
         }
 
         if (_isDrawingBox || _pendingBoxScene.HasValue)
@@ -532,6 +555,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var pt = e.GetCurrentPoint(CanvasHost);
+        CanvasHost.Focus(FocusState.Programmatic);
         CanvasHost.CapturePointer(e.Pointer);
 
         if (pt.Properties.IsRightButtonPressed)
@@ -767,7 +791,8 @@ public sealed partial class MainWindow : Window
 
     private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (InlineLabelEditor.Visibility == Visibility.Visible)
+        if (_openingDataset || InlineLabelEditor.Visibility == Visibility.Visible ||
+            FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox)
         {
             return;
         }
@@ -806,7 +831,7 @@ public sealed partial class MainWindow : Window
             BoxListView.Items.Add($"{i + 1} · {b.Label}{conf}  ({b.X:0}, {b.Y:0}, {b.Width:0}×{b.Height:0})");
         }
         BoxListView.SelectedIndex = _vm.SelectedBoxIndex ?? -1;
-        BoxCountText.Text = $"标注框 · {_vm.GtBoxes.Count}";
+        BoxCountText.Text = _vm.Mode == WorkMode.PatchSlicing ? "切图参数" : $"标注框 · {_vm.GtBoxes.Count}";
         _suppressListSync = false;
         GpuCanvas.Invalidate();
     }
@@ -855,102 +880,128 @@ public sealed partial class MainWindow : Window
         return row;
     }
 
+    private void Workspace_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = e.NewSize.Width < 860;
+        if (DatasetToggle == null || compact == _compact) return;
+        _compact = compact;
+        DatasetToggle.IsChecked = !compact;
+        PaneToggle_Click(InspectorToggle, e);
+    }
+
+    private void PaneToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_compact && DatasetToggle.IsChecked == true && InspectorToggle.IsChecked == true)
+        {
+            if (sender == DatasetToggle) InspectorToggle.IsChecked = false;
+            else DatasetToggle.IsChecked = false;
+        }
+        DatasetPane.Visibility = DatasetToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        InspectorPane.Visibility = InspectorToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SyncListSelection()
+    {
+        _suppressListSync = true;
+        try
+        {
+            var selected = _vm.CurrentIndex >= 0 && _vm.CurrentIndex < _vm.Images.Count
+                ? _vm.Images[_vm.CurrentIndex] : null;
+            ImageListView.SelectedItem = selected != null && ImageListView.Items.Contains(selected) ? selected : null;
+            if (ImageListView.SelectedItem != null) ImageListView.ScrollIntoView(ImageListView.SelectedItem);
+        }
+        finally { _suppressListSync = false; }
+    }
+
+    private void ImageSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ImageListView == null) return;
+        var query = ImageSearch.Text.Trim();
+        ImageListView.ItemsSource = query.Length == 0 ? _vm.Images :
+            _vm.Images.Where(item => item.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
+        EmptyDataset.Text = query.Length == 0 ? "暂无图片" : "没有匹配的图片";
+        EmptyDataset.Visibility = ImageListView.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncListSelection();
+    }
+
+    private void CanvasHost_DragOver(object sender, DragEventArgs e)
+    {
+        e.AcceptedOperation = !_openingDataset && e.DataView.Contains(StandardDataFormats.StorageItems)
+            ? DataPackageOperation.Copy : DataPackageOperation.None;
+        e.Handled = true;
+    }
+
+    private async void CanvasHost_Drop(object sender, DragEventArgs e)
+    {
+        if (_openingDataset || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
+        string path;
+        try
+        {
+            var items = await e.DataView.GetStorageItemsAsync();
+            if (items.Count != 1 || string.IsNullOrWhiteSpace(items[0].Path))
+            {
+                _vm.StatusMessage = "请一次拖入一个本地文件或文件夹。";
+                return;
+            }
+            path = items[0].Path;
+        }
+        catch (Exception ex) { _vm.StatusMessage = $"无法读取拖入的路径：{ex.Message}"; return; }
+        await OpenDatasetAsync(path);
+    }
+
     private async void OpenDatasetButton_Click(object sender, RoutedEventArgs e)
     {
-        var sourceBox = new TextBox { Header = "图片文件夹、单张图片或标签路径", PlaceholderText = @"D:\dataset\images" };
-        var gtBox = new TextBox { Header = "可编辑标签（留空自动匹配）" };
-        var predBox = new TextBox { Header = "只读对照标签（可选）" };
-        var panel = new StackPanel { Spacing = 12, MinWidth = 480 };
+        if (_openingDataset) return;
+        var sourceBox = new TextBox { Header = "数据源", PlaceholderText = "图片、文件夹或 XML / YOLO 标签" };
+        var gtBox = new TextBox { Header = "可编辑标签", PlaceholderText = "可选，留空自动匹配" };
+        var predBox = new TextBox { Header = "只读对照标签", PlaceholderText = "可选，用于对照与检出率统计" };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
         panel.Children.Add(PathField(sourceBox));
         panel.Children.Add(PathField(gtBox));
         panel.Children.Add(PathField(predBox));
-
         var dlg = new ContentDialog
         {
-            Title = "打开标注数据集",
+            Title = "打开数据集",
             Content = panel,
             PrimaryButtonText = "打开",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
             XamlRoot = RootGrid.XamlRoot
         };
-
-        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(sourceBox.Text))
+        sourceBox.TextChanged += (_, _) => dlg.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(sourceBox.Text);
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
-            try
-            {
-                await _vm.OpenDatasetAsync(
-                    sourceBox.Text.Trim(),
-                    string.IsNullOrWhiteSpace(gtBox.Text) ? null : gtBox.Text.Trim(),
-                    string.IsNullOrWhiteSpace(predBox.Text) ? null : predBox.Text.Trim());
-                ImageListView.ItemsSource = _vm.Images;
-                DatasetSummaryText.Text = $"共 {_vm.Images.Count} 张图片";
-                ImageListView.SelectedIndex = _vm.CurrentIndex;
-            }
-            catch (Exception ex)
-            {
-                await ShowMessageAsync("无法打开数据集", ex.Message);
-            }
+            await OpenDatasetAsync(sourceBox.Text.Trim(),
+                string.IsNullOrWhiteSpace(gtBox.Text) ? null : gtBox.Text.Trim(),
+                string.IsNullOrWhiteSpace(predBox.Text) ? null : predBox.Text.Trim());
         }
     }
 
-    private async void EditCatalogButton_Click(object sender, RoutedEventArgs e)
+    private async Task OpenDatasetAsync(string source, string? gt = null, string? prediction = null)
     {
-        var current = _vm.Engine.GetCatalog();
-        var linesBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 220,
-            Header = "每行一个类别（格式：类别名: 别名1, 别名2）",
-            Text = string.Join(
-                Environment.NewLine,
-                current.Records.Select(r => $"{r.Name}: {string.Join(", ", r.Aliases)}"))
-        };
-        var dlg = new ContentDialog
-        {
-            Title = "缺陷种类与别名",
-            Content = linesBox,
-            PrimaryButtonText = "保存",
-            SecondaryButtonText = "恢复默认四类",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootGrid.XamlRoot
-        };
-
-        var result = await dlg.ShowAsync();
+        if (_openingDataset || _slicing) return;
+        _openingDataset = true;
+        InteractionBar.IsHitTestVisible = WorkspaceGrid.IsHitTestVisible = false;
         try
         {
-            if (result == ContentDialogResult.Secondary)
-            {
-                _vm.Engine.SetCatalog(
-                [
-                    new("掉漆", ["1", "drop_paint"]),
-                    new("划痕", ["2", "scratch"]),
-                    new("污渍", ["3", "stain"]),
-                    new("其他", ["4", "other"])
-                ]);
-            }
-            else if (result == ContentDialogResult.Primary)
-            {
-                var records = new List<LabelRecordDto>();
-                foreach (var rawLine in linesBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var parts = rawLine.Split(':', 2);
-                    var name = parts[0].Trim();
-                    var aliases = parts.Length > 1
-                        ? parts[1].Split([',', '，'], StringSplitOptions.RemoveEmptyEntries).Select(a => a.Trim()).Where(a => a.Length > 0).ToList()
-                        : [];
-                    if (!string.IsNullOrEmpty(name))
-                    {
-                        records.Add(new LabelRecordDto(name, aliases));
-                    }
-                }
-                _vm.Engine.SetCatalog(records);
-            }
+            CancelInlineEditor();
+            StatusText.Text = "正在打开…";
+            await _vm.OpenDatasetAsync(source, gt, prediction);
+            ImageSearch.Text = "";
+            SlicedFilesList.Items.Clear();
+            SyncListSelection();
         }
         catch (Exception ex)
         {
-            await ShowMessageAsync("类别表冲突", ex.Message);
+            StatusText.Text = _vm.StatusMessage;
+            await ShowMessageAsync("无法打开数据集", ex.Message);
+        }
+        finally
+        {
+            _openingDataset = false;
+            InteractionBar.IsHitTestVisible = WorkspaceGrid.IsHitTestVisible = true;
         }
     }
 
@@ -1029,8 +1080,11 @@ public sealed partial class MainWindow : Window
         _vm.Mode = slicing ? WorkMode.PatchSlicing : WorkMode.BoundingBoxAnnotation;
         AnnotationSidebar.Visibility = slicing ? Visibility.Collapsed : Visibility.Visible;
         SlicingSidebar.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
-        PatchGalleryPane.Visibility = slicing ? Visibility.Visible : Visibility.Collapsed;
-        RightGalleryColumn.Width = slicing ? new GridLength(260) : new GridLength(0);
+        CatalogButton.Visibility = DeleteButton.Visibility = SaveXmlButton.Visibility = AnnotationSidebar.Visibility;
+        RunSliceButton.Visibility = SlicingSidebar.Visibility;
+        ClearText.Text = slicing ? "清空本图掩膜…" : "清空本图标注…";
+        InspectorToggle.IsChecked = true;
+        PaneToggle_Click(InspectorToggle, e);
         RecallPanel.Visibility = !slicing && _vm.HasComparison ? Visibility.Visible : Visibility.Collapsed;
         if (slicing)
         {
@@ -1046,9 +1100,9 @@ public sealed partial class MainWindow : Window
 
     private void ImageListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_suppressListSync && ImageListView.SelectedIndex >= 0)
+        if (!_openingDataset && !_suppressListSync && ImageListView.SelectedItem is DatasetItemDto image)
         {
-            _vm.NavigateTo(ImageListView.SelectedIndex);
+            _vm.NavigateTo(image.Index);
         }
     }
 
@@ -1068,14 +1122,42 @@ public sealed partial class MainWindow : Window
         RefreshBoxListUi();
     }
 
-    private void ClearBoxesButton_Click(object sender, RoutedEventArgs e)
+    private async void ClearButton_Click(object sender, RoutedEventArgs e)
     {
-        _vm.ClearAllBoxes();
-        RefreshBoxListUi();
+        var boxes = _vm.Mode == WorkMode.BoundingBoxAnnotation;
+        if (_openingDataset || (boxes ? _vm.GtBoxes.Count == 0 : !_vm.CanClearMask)) return;
+        var image = _vm.CurrentImagePath;
+        var action = boxes ? "清空本图标注" : "清空本图掩膜";
+        var dlg = new ContentDialog
+        {
+            Title = action + "？",
+            Content = boxes
+                ? $"将移除本图的 {_vm.GtBoxes.Count} 个可编辑标注框，不影响只读对照。保存或切换图片时将删除已有标签文件，切换图片前可撤销。"
+                : "将移除本图的掩膜，不影响标注框或已导出的切片。可以撤销。",
+            PrimaryButtonText = action,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary || image != _vm.CurrentImagePath) return;
+        CancelInlineEditor();
+        if (boxes)
+        {
+            _vm.ClearAllBoxes();
+            RefreshBoxListUi();
+        }
+        else
+        {
+            _vm.ClearMask();
+            RefreshMaskTexture();
+            GpuCanvas.Invalidate();
+        }
     }
 
     private void UndoButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_openingDataset || !_vm.CanUndo) return;
+        CancelInlineEditor();
         _vm.Undo();
         RefreshBoxListUi();
         RefreshMaskTexture();
@@ -1083,6 +1165,8 @@ public sealed partial class MainWindow : Window
 
     private void RedoButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_openingDataset || !_vm.CanRedo) return;
+        CancelInlineEditor();
         _vm.Redo();
         RefreshBoxListUi();
         RefreshMaskTexture();
@@ -1139,22 +1223,13 @@ public sealed partial class MainWindow : Window
         GpuCanvas.Invalidate();
     }
 
-    private void ClearMask_Click(object sender, RoutedEventArgs e)
-    {
-        if (!string.IsNullOrEmpty(_vm.CurrentImagePath))
-        {
-            _vm.Engine.MaskAction("clear", _vm.CurrentImagePath, _vm.ImageWidth, _vm.ImageHeight, _vm.Stride);
-            RefreshMaskTexture();
-            GpuCanvas.Invalidate();
-        }
-    }
-
     private async void RunSlice_Click(object sender, RoutedEventArgs e)
     {
         if (_vm.CurrentIndex < 0)
         {
             return;
         }
+        _slicing = true;
         RunSliceButton.IsEnabled = false;
         SliceProgressBar.Value = 0;
         try
@@ -1194,6 +1269,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
+            _slicing = false;
             RunSliceButton.IsEnabled = true;
         }
     }

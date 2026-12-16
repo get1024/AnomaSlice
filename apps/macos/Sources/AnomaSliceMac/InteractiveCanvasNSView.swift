@@ -477,7 +477,10 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
             ctx.setLineDash(phase: 0, lengths: [6, 4])
             ctx.stroke(sr)
             ctx.restoreGState()
-            drawBadge(caption: "对照 \(i + 1) · \(pred.label)", boxRect: sr, color: cyan, below: true)
+            if store.showPredictionText {
+                let prefix = store.showBoxNumbers ? "对照 \(i + 1) · " : "对照 · "
+                drawBadge(caption: prefix + pred.label, boxRect: sr, color: cyan, below: true)
+            }
         }
 
         for (i, box) in store.gtBoxes.enumerated() {
@@ -491,7 +494,8 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
             ctx.setLineWidth(selected ? 3.0 : 2.0)
             ctx.stroke(sr)
             ctx.restoreGState()
-            drawBadge(caption: "\(i + 1) · \(box.label)", boxRect: sr, color: color, below: false)
+            let prefix = store.showBoxNumbers ? "\(i + 1) · " : ""
+            drawBadge(caption: prefix + box.label, boxRect: sr, color: color, below: false)
         }
 
         if let draft = pendingRectScene ?? (dragStartScene.flatMap { s in

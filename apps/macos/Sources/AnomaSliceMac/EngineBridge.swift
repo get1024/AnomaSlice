@@ -110,6 +110,8 @@ public struct MaskGridPayload: Decodable {
     public let cell_h: UInt64
     public let marked_pixels: UInt64
     public let dirty: Bool
+    public let can_undo: Bool
+    public let can_redo: Bool
 }
 
 public struct SliceResultPayload: Decodable {
@@ -323,8 +325,9 @@ public final class AnomaEngineBridge: @unchecked Sendable {
         }
     }
 
-    public func getCatalog() throws -> CatalogPayload {
-        try "{\"action\":\"get\"}".withCString { cstr in
+    public func getCatalog(previewDefaults: Bool = false) throws -> CatalogPayload {
+        let action = previewDefaults ? "preview_defaults" : "get"
+        return try "{\"action\":\"\(action)\"}".withCString { cstr in
             try consumeRustJson(anomaslice_catalog_action_json(handle, cstr))
         }
     }

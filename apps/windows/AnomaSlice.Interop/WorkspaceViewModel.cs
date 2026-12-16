@@ -28,6 +28,11 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     private readonly List<List<AnnotationBoxDto>> _boxRedoStack = [];
     private CancellationTokenSource? _metricsCts;
 
+    private MaskGridStatusDto? _maskStatus;
+    public bool CanUndo => Mode == WorkMode.BoundingBoxAnnotation ? _boxUndoStack.Count != 0 : _maskStatus?.CanUndo == true;
+    public bool CanRedo => Mode == WorkMode.BoundingBoxAnnotation ? _boxRedoStack.Count != 0 : _maskStatus?.CanRedo == true;
+    public bool CanClearMask => Mode == WorkMode.PatchSlicing && _maskStatus?.MarkedPixels > 0;
+
     private WorkMode _mode = WorkMode.BoundingBoxAnnotation;
     private int _currentIndex = -1;
     private string _currentImagePath = string.Empty;
@@ -440,7 +445,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         }
         else if (!string.IsNullOrEmpty(CurrentImagePath))
         {
-            _session.MaskAction("undo", CurrentImagePath, ImageWidth, ImageHeight, Stride);
+            UpdateMask("undo");
         }
     }
 
@@ -460,7 +465,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         }
         else if (!string.IsNullOrEmpty(CurrentImagePath))
         {
-            _session.MaskAction("redo", CurrentImagePath, ImageWidth, ImageHeight, Stride);
+            UpdateMask("redo");
         }
     }
 
@@ -519,17 +524,26 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    private MaskGridStatusDto UpdateMask(string action, ulong index = 0, byte value = 0)
+    {
+        _maskStatus = _session.MaskAction(action, CurrentImagePath, ImageWidth, ImageHeight, Stride, index, value);
+        TotalCells = _maskStatus.TotalCells;
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(CanClearMask));
+        return _maskStatus;
+    }
+
+    public void ClearMask()
+    {
+        if (!CanClearMask) return;
+        UpdateMask("clear");
+        CurrentCellIndex = 0;
+    }
+
     public MaskGridStatusDto RecordCellDefect(bool isDefect)
     {
-        var status = _session.MaskAction(
-            "fill_cell",
-            CurrentImagePath,
-            ImageWidth,
-            ImageHeight,
-            Stride,
-            CurrentCellIndex,
-            isDefect ? (byte)255 : (byte)0);
-        TotalCells = status.TotalCells;
+        var status = UpdateMask("fill_cell", CurrentCellIndex, isDefect ? (byte)255 : (byte)0);
         if (CurrentCellIndex < TotalCells)
         {
             CurrentCellIndex++;
@@ -541,6 +555,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     {
         if (string.IsNullOrEmpty(CurrentImagePath) || ImageWidth == 0 || ImageHeight == 0)
         {
+            _maskStatus = null;
             TotalCells = 0;
             return;
         }
@@ -549,8 +564,8 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
             TotalCells = (1 + (ImageWidth - 1) / Stride) * (1 + (ImageHeight - 1) / Stride);
             return;
         }
-        var status = _session.MaskAction("init", CurrentImagePath, ImageWidth, ImageHeight, Stride);
-        TotalCells = status.TotalCells;
+        UpdateMask("init");
+        if (CurrentCellIndex >= TotalCells) CurrentCellIndex = 0;
     }
 
     private void PushBoxUndo()
@@ -575,6 +590,8 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
 
     private void OnBoxesMutated()
     {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
         BoxesDirty = true;
         StatusMessage = GtBoxes.Count == 0 && _gtExistsOnDisk
             ? $"当前无标签，保存或切图后将删除 {Path.GetFileName(_gtPath)}。"
