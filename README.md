@@ -1,6 +1,16 @@
 # AnomaSlice — Windows 和 macOS 图片标注与切图
 
-原生 Qt 桌面应用，支持人工框选标注与切图分类。所有数据保存在本机。
+## 原生版 2.0 预览
+
+在 [原生版构建记录](https://github.com/get1024/AnomaSlice/actions/workflows/native-preview.yml?query=branch%3Amain) 选择通过的构建，下载对应系统的 Artifact 并解压。Windows x64 运行 Setup.exe，macOS 14 及以上选择 Apple 芯片 arm64 或 Intel x86_64 的 pkg。当前公开构建没有受信任的发布者签名，macOS 包未经 Apple 公证，系统可能提示或阻止打开。
+
+macOS 支持拖入图片、目录或标签。左栏搜索图片，右侧检查器管理标注框和切图参数。⌘0 适应窗口，⌥⌘I 显示或隐藏检查器。Windows 的图片导航和适应窗口位于画布上方。
+
+[原生版构建、签名和性能测试](docs/NATIVE_ARCHITECTURE.md)
+
+## Qt 1.x 版使用说明
+
+以下内容适用于旧版 Qt 桌面应用，支持人工框选标注与切图分类。所有数据保存在本机。
 图片读写、裁剪和绘制均使用 Qt。在线更新使用 HTTPS 和随应用打包的根证书。
 
 ## 下载与运行

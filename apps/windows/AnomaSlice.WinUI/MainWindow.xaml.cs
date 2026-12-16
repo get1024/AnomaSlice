@@ -240,11 +240,21 @@ public sealed partial class MainWindow : Window
         var rw = Math.Min(x1 - x0, GpuOverviewMaxDim);
         var rh = Math.Min(y1 - y0, GpuOverviewMaxDim);
 
-        var requested = new Rect(x0, y0, rw, rh);
-        if (_deepZoomTileBitmap != null && requested == _deepZoomTileSceneRect)
+        if (_deepZoomTileBitmap != null && x0 >= _deepZoomTileSceneRect.Left &&
+            y0 >= _deepZoomTileSceneRect.Top && x0 + rw <= _deepZoomTileSceneRect.Right &&
+            y0 + rh <= _deepZoomTileSceneRect.Bottom)
         {
             return;
         }
+
+        // Keep a small margin for panning without another CPU crop and texture upload.
+        var padX = Math.Min(rw / 6, (GpuOverviewMaxDim - rw) / 2);
+        var padY = Math.Min(rh / 6, (GpuOverviewMaxDim - rh) / 2);
+        x0 -= Math.Min(x0, padX);
+        y0 -= Math.Min(y0, padY);
+        rw = Math.Min(_vm.ImageWidth - x0, rw + 2 * padX);
+        rh = Math.Min(_vm.ImageHeight - y0, rh + 2 * padY);
+        var requested = new Rect(x0, y0, rw, rh);
 
         try
         {
@@ -440,6 +450,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            UpdateDeepZoomTileIfNeeded();
             PositionInlineEditor();
         }
     }
@@ -758,15 +769,59 @@ public sealed partial class MainWindow : Window
         GpuCanvas.Invalidate();
     }
 
+    private Grid PathField(TextBox field, bool allowFile = true)
+    {
+        var row = new Grid { ColumnSpacing = 6 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.Children.Add(field);
+        void AddPicker(string label, bool folder)
+        {
+            var button = new Button { Content = label, VerticalAlignment = VerticalAlignment.Bottom };
+            Grid.SetColumn(button, row.ColumnDefinitions.Count);
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(button);
+            button.Click += async (_, _) =>
+            {
+                try
+                {
+                    var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                    if (folder)
+                    {
+                        var picker = new Windows.Storage.Pickers.FolderPicker();
+                        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+                        picker.FileTypeFilter.Add("*");
+                        var result = await picker.PickSingleFolderAsync();
+                        if (result != null) field.Text = result.Path;
+                    }
+                    else
+                    {
+                        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+                        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+                        picker.FileTypeFilter.Add("*");
+                        var result = await picker.PickSingleFileAsync();
+                        if (result != null) field.Text = result.Path;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    field.Description = $"无法打开选择器，请输入路径。{ex.Message}";
+                }
+            };
+        }
+        AddPicker("文件夹…", true);
+        if (allowFile) AddPicker("文件…", false);
+        return row;
+    }
+
     private async void OpenDatasetButton_Click(object sender, RoutedEventArgs e)
     {
         var sourceBox = new TextBox { Header = "图片文件夹、单张图片或标签路径", PlaceholderText = @"D:\dataset\images" };
-        var gtBox = new TextBox { Header = "可编辑标签（可选，留空自动匹配 xml / labels）" };
-        var predBox = new TextBox { Header = "只读对照标签（可选，填写后自动计算全库缺陷检出率）" };
+        var gtBox = new TextBox { Header = "可编辑标签（留空自动匹配）" };
+        var predBox = new TextBox { Header = "只读对照标签（可选）" };
         var panel = new StackPanel { Spacing = 12, MinWidth = 480 };
-        panel.Children.Add(sourceBox);
-        panel.Children.Add(gtBox);
-        panel.Children.Add(predBox);
+        panel.Children.Add(PathField(sourceBox));
+        panel.Children.Add(PathField(gtBox));
+        panel.Children.Add(PathField(predBox));
 
         var dlg = new ContentDialog
         {
@@ -871,7 +926,7 @@ public sealed partial class MainWindow : Window
         var outDirBox = new TextBox { Header = "输出文件夹路径", Text = Path.Combine(Path.GetDirectoryName(_vm.CurrentImagePath) ?? "", "Exports") };
         var panel = new StackPanel { Spacing = 12, MinWidth = 440 };
         panel.Children.Add(modeCombo);
-        panel.Children.Add(outDirBox);
+        panel.Children.Add(PathField(outDirBox, false));
 
         var dlg = new ContentDialog
         {

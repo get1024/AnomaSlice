@@ -87,15 +87,26 @@ codesign --verify --strict --verbose "$bundle_dir"
 "$bundle_dir/Contents/MacOS/AnomaSlice" --smoke-test
 
 echo "4/4 Packaging installer..."
+# Do not let Installer relocate this package into another copy (including the build tree).
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/root"
+ditto "$bundle_dir" "$stage/root/AnomaSlice.app"
+pkgbuild --analyze --root "$stage/root" "$stage/components.plist"
+/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$stage/components.plist"
+pkgbuild --root "$stage/root" --component-plist "$stage/components.plist" \
+    --identifier io.github.get1024.anomaslice.pkg --version "$version" \
+    --install-location /Applications "$stage/AnomaSlice.pkg"
+
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-    productbuild --component "$bundle_dir" /Applications --sign "$MAC_INSTALLER_IDENTITY" --timestamp "$pkg"
+    productbuild --package "$stage/AnomaSlice.pkg" --sign "$MAC_INSTALLER_IDENTITY" --timestamp "$pkg"
     pkgutil --check-signature "$pkg"
     xcrun notarytool submit "$pkg" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$pkg"
     xcrun stapler validate "$pkg"
     spctl --assess --type install --verbose "$pkg"
 else
-    productbuild --component "$bundle_dir" /Applications "$pkg"
+    productbuild --package "$stage/AnomaSlice.pkg" "$pkg"
 fi
 pkgutil --payload-files "$pkg" > "$repo_root/build/macos-native/$arch/payload.txt"
 grep -F 'AnomaSlice.app/Contents/MacOS/AnomaSlice' "$repo_root/build/macos-native/$arch/payload.txt"

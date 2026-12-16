@@ -91,6 +91,7 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         if !userAdjustedView {
             fitImage()
         } else {
+            updateDeepZoomTileIfNeeded()
             positionInlineField()
         }
     }
@@ -166,12 +167,17 @@ public final class AnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         let y1 = UInt64(max(Double(y0 + 1), min(Double(store.imageHeight), ceil(Double(br.y)))))
         let rw = min(x1 - x0, 4096)
         let rh = min(y1 - y0, 4096)
+        let visible = CGRect(x: CGFloat(x0), y: CGFloat(y0), width: CGFloat(rw), height: CGFloat(rh))
+        if deepZoomTile != nil && deepZoomSceneRect.contains(visible) { return }
 
-        let req = CGRect(x: CGFloat(x0), y: CGFloat(y0), width: CGFloat(rw), height: CGFloat(rh))
-        if deepZoomTile != nil && req == deepZoomSceneRect {
-            return
-        }
-        if let tile = try? store.bridge.decodeRegionCGImage(path: store.currentImagePath, x: x0, y: y0, width: rw, height: rh) {
+        let padX = min(rw / 6, (4096 - rw) / 2)
+        let padY = min(rh / 6, (4096 - rh) / 2)
+        let left = x0 - min(x0, padX)
+        let top = y0 - min(y0, padY)
+        let width = min(store.imageWidth - left, rw + 2 * padX)
+        let height = min(store.imageHeight - top, rh + 2 * padY)
+        let req = CGRect(x: CGFloat(left), y: CGFloat(top), width: CGFloat(width), height: CGFloat(height))
+        if let tile = try? store.bridge.decodeRegionCGImage(path: store.currentImagePath, x: left, y: top, width: width, height: height) {
             deepZoomTile = tile
             deepZoomSceneRect = req
         }

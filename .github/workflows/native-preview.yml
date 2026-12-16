@@ -59,8 +59,13 @@ jobs:
           $dir = "$env:RUNNER_TEMP\AnomaSliceTest"
           $install = Start-Process ./dist/AnomaSlice-Windows-x64-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -or !(Test-Path "$dir\AnomaSlice.exe")) { throw 'Install failed' }
-          $app = Start-Process "$dir\AnomaSlice.exe" -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
-          if (!$app.WaitForExit(60000) -or $app.ExitCode) { throw "Installed smoke test failed $($app.ExitCode)" }
+          $app = Start-Process "$dir\AnomaSlice.exe" -WorkingDirectory $dir -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode) {
+            Get-Content "$env:TEMP\AnomaSlice-smoke.log" -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue |
+              Where-Object Message -Match 'AnomaSlice' | Select-Object -ExpandProperty Message
+            throw "Installed smoke test failed $($app.ExitCode)"
+          }
           $remove = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -WindowStyle Hidden -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path "$dir\AnomaSlice.exe")) { throw 'Uninstall failed' }
 
