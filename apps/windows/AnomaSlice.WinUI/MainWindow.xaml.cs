@@ -22,7 +22,7 @@ public sealed partial class MainWindow : Window
     private const ulong GpuOverviewMaxDim = 4096;
 
     private readonly WorkspaceViewModel _vm = new();
-    private readonly DispatcherQueueTimer _aliasTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _aliasTimer;
 
     private CanvasBitmap? _overviewBitmap;
     private CanvasBitmap? _maskOverlayBitmap;
