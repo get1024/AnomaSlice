@@ -59,6 +59,14 @@ impl MaskHistory {
         self.different != 0
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     fn exchange(&mut self, mut patch: Patch) -> Patch {
         let r = patch.rect;
         let w = r.width as usize;
@@ -227,6 +235,24 @@ impl MaskHistory {
 mod tests {
     use super::*;
     use anomaslice_core::ReviewGrid;
+    #[test]
+    fn history_availability_tracks_clear_and_new_edits() {
+        let mut mask = MaskHistory::new(GrayMask::new_zeroed(8, 8).unwrap());
+        let cell = ReviewGrid::new(8, 8, 4).cell(0).unwrap();
+        assert!(!mask.can_undo() && !mask.can_redo());
+        mask.fill(cell, 255);
+        mask.clear();
+        assert!(mask.can_undo() && !mask.can_redo());
+        assert_eq!(mask.marked, 0);
+        mask.undo();
+        assert!(mask.can_undo() && mask.can_redo());
+        assert!(mask.marked > 0);
+        mask.undo();
+        assert!(!mask.can_undo() && mask.can_redo());
+        mask.fill(cell, 128);
+        assert!(!mask.can_redo());
+    }
+
     #[test]
     fn retained_frames_match_full_redraw() {
         let mut h = MaskHistory::new(GrayMask::new_zeroed(317, 205).unwrap());

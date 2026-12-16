@@ -94,6 +94,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select an Xcode SDK with native Liquid Glass support
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Test native update version and release link handling
+        run: |
+          swiftc -swift-version 5 apps/macos/Sources/AnomaSliceMac/ReleaseUpdateService.swift \
+            apps/macos/Tests/ReleaseUpdateServiceTests.swift -o "$RUNNER_TEMP/anomaslice-release-tests"
+          "$RUNNER_TEMP/anomaslice-release-tests"
+
       - name: Set up Rust stable (${{ matrix.rust_target }})
         uses: dtolnay/rust-toolchain@stable
         with:
