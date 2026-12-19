@@ -632,6 +632,17 @@ impl AnnotationTxt {
         self.source.is_some()
     }
 
+    pub fn is_empty_for_auto_cleanup(&self) -> bool {
+        if !self.exists() || !self.boxes.is_empty() || !self.original.is_empty() {
+            return false;
+        }
+        let Some(bytes) = self.source.as_deref() else {
+            return false;
+        };
+        let without_bom = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        matches!(std::str::from_utf8(without_bom), Ok(text) if text.trim().is_empty())
+    }
+
     pub fn image_size(&self) -> Option<(u64, u64)> {
         self.image_size
     }

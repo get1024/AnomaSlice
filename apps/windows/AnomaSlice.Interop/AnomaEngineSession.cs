@@ -214,6 +214,16 @@ public sealed unsafe class AnomaEngineSession : IDisposable
         }
     }
 
+    public CleanupEmptyLabelsResultDto CleanupEmptyLabels(CancellationToken ct = default)
+    {
+        using var cancel = new NativeCancelScope(ct);
+        return UnwrapEnvelope<CleanupEmptyLabelsResultDto>(
+            NativeMethods.anomaslice_cleanup_empty_labels_json(Handle, cancel.Handle));
+    }
+
+    public Task<CleanupEmptyLabelsResultDto> CleanupEmptyLabelsAsync(CancellationToken ct = default) =>
+        Task.Run(() => CleanupEmptyLabels(ct), ct);
+
     public DatasetMetricsResultDto ScanDatasetMetrics(double minCoverage = 0.0, CancellationToken ct = default)
     {
         using var cancel = new NativeCancelScope(ct);

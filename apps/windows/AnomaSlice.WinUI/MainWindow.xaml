@@ -47,6 +47,7 @@
                                 <KeyboardAccelerator Modifiers="Control" Key="S" />
                             </MenuFlyoutItem.KeyboardAccelerators>
                         </MenuFlyoutItem>
+                        <MenuFlyoutItem x:Name="CleanupEmptyLabelsMenu" Text="清理空标签…" Click="CleanupEmptyLabels_Click" />
                         <MenuFlyoutItem x:Name="ExportMenu" Text="导出图片或缺陷裁剪图…" Click="ExportVisualsButton_Click" />
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem Text="设置…" Click="Settings_Click" />

@@ -142,7 +142,7 @@ public sealed partial class MainWindow
                     releases.NavigateUri = release.ReleaseUri;
                     notes.Text = release.Notes;
                     asset = _vm.Engine.SelectUpdate(release);
-                    warning.Text = _vm.BoxesDirty
+                    warning.Text = _vm.CanSaveAnnotations
                         ? "更新将保存当前标注、退出并重新启动。若已清空本图，保存会删除对应标签文件。"
                         : "下载校验通过后将退出并重新启动 AnomaSlice。";
                     if (_vm.HasEditedMasks) discardMasks.Visibility = Visibility.Visible;
@@ -157,7 +157,7 @@ public sealed partial class MainWindow
         install.Click += async (_, _) =>
         {
             if (asset is not { } selected || download != null) return;
-            if (_openingDataset || _slicing || _exporting || _pendingBoxScene != null || _renamingBoxIndex != null)
+            if (_openingDataset || _slicing || _exporting || _cleaningEmptyLabels || _pendingBoxScene != null || _renamingBoxIndex != null)
             {
                 updateStatus.Text = "请先完成当前编辑、数据加载或导出，再更新。";
                 return;
@@ -185,7 +185,7 @@ public sealed partial class MainWindow
                 });
                 path = await ReleaseUpdateService.DownloadAsync(selected, report, source.Token);
                 source.Token.ThrowIfCancellationRequested();
-                if (_vm.BoxesDirty) _vm.SaveCurrentAnnotations();
+                if (_vm.CanSaveAnnotations) _vm.SaveCurrentAnnotations();
                 ReleaseUpdateService.LaunchInstaller(path);
                 restarting = true;
                 dialog.Hide();

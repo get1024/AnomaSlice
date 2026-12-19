@@ -39,6 +39,8 @@ public final class WorkspaceStore: ObservableObject {
     @Published var showingDatasetSheet = false
     @Published var showingCatalogSheet = false
     @Published var openingDataset = false
+    @Published var cleaningEmptyLabels = false
+    @Published var confirmingCleanupEmptyLabels = false
     @Published var showBoxNumbers = UserDefaults.standard.object(forKey: "showBoxNumbers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showBoxNumbers, forKey: "showBoxNumbers") }
     }
@@ -88,7 +90,10 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var slicedOutputs: [String] = []
     @Published public var fitTrigger: UUID = UUID()
 
-    private var gtExistsOnDisk: Bool = false
+    @Published private(set) var annotationsLoaded: Bool = false
+    @Published private(set) var gtExistsOnDisk: Bool = false
+    @Published private(set) var gtCanRetryDelete: Bool = false
+    public var canSaveAnnotations: Bool { annotationsLoaded && currentIndex >= 0 && (boxesDirty || gtCanRetryDelete) }
     private var gtPath: String = ""
     private var undoStack: [[AnnotationBoxModel]] = []
     private var redoStack: [[AnnotationBoxModel]] = []
@@ -129,7 +134,7 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func openDataset(sourcePath: String, gtSource: String? = nil, predictionSource: String? = nil) async throws {
-        if boxesDirty && currentIndex >= 0 {
+        if canSaveAnnotations {
             try saveCurrentAnnotations()
         }
         let engine = self.bridge
@@ -164,7 +169,7 @@ public final class WorkspaceStore: ObservableObject {
 
     public func navigate(to index: Int) {
         guard index >= 0, index < images.count, index != currentIndex else { return }
-        if boxesDirty && currentIndex >= 0 {
+        if canSaveAnnotations {
             do {
                 try saveCurrentAnnotations()
             } catch {
@@ -176,6 +181,17 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     private func loadImage(at index: Int) {
+        annotationsLoaded = false
+        gtExistsOnDisk = false
+        gtCanRetryDelete = false
+        gtPath = ""
+        gtBoxes = []
+        predictionBoxes = []
+        undoStack.removeAll()
+        redoStack.removeAll()
+        boxesDirty = false
+        selectedBoxIndex = nil
+
         currentIndex = index
         let item = images[index]
         currentImagePath = item.path
@@ -191,10 +207,8 @@ public final class WorkspaceStore: ObservableObject {
             gtExistsOnDisk = loaded.gt_exists
             gtBoxes = loaded.gt_boxes
             predictionBoxes = loaded.prediction_boxes
-            undoStack.removeAll()
-            redoStack.removeAll()
-            boxesDirty = false
-            selectedBoxIndex = nil
+            gtCanRetryDelete = gtExistsOnDisk && gtBoxes.isEmpty && !(loaded.gt_cleanup_error ?? "").isEmpty
+            annotationsLoaded = true
 
             if hasComparison, let single = try? bridge.evaluateSingleImageMetrics(gtBoxes: gtBoxes, predBoxes: predictionBoxes, minCoverage: minCoverage) {
                 baselineSingleMetrics = single
@@ -209,12 +223,19 @@ public final class WorkspaceStore: ObservableObject {
             bridge.prefetchAround(centerIndex: index, radius: 2, overviewMaxDim: 4096)
 
             let labelFile = URL(fileURLWithPath: gtPath).lastPathComponent
-            statusMessage = gtExistsOnDisk
-                ? "可编辑标签 · \(labelFile)（\(gtBoxes.count) 个框）"
-                : "当前无标签（有框后保存为 \(labelFile)）"
+            if let err = loaded.gt_cleanup_error, !err.isEmpty {
+                statusMessage = "当前无缺陷框，但自动删除 \(labelFile) 失败：\(err)"
+            } else if loaded.gt_deleted_on_load {
+                statusMessage = "当前无缺陷框，已自动删除 \(labelFile)。"
+            } else if gtExistsOnDisk {
+                statusMessage = "可编辑标签 · \(labelFile)（\(gtBoxes.count) 个框）"
+            } else {
+                statusMessage = "当前无标签（有框后保存为 \(labelFile)）"
+            }
             fitTrigger = UUID()
         } catch {
             overviewCGImage = nil
+            updateWindowDocumentState()
             statusMessage = "读取失败：\(error.localizedDescription)"
         }
     }
@@ -228,6 +249,7 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func addBox(rect: CGRect, rawLabel: String) throws {
+        guard annotationsLoaded, currentIndex >= 0 else { return }
         let res = try bridge.resolveLabelToken(rawLabel)
         guard !res.resolved.isEmpty else { return }
         pushUndo()
@@ -292,8 +314,12 @@ public final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     public func saveCurrentAnnotations() throws -> SaveAnnotationsPayload {
+        guard annotationsLoaded, currentIndex >= 0 else {
+            throw AnomaBridgeError.engineFailure("尚未加载当前图片标注")
+        }
         let saved = try bridge.saveAnnotations(index: currentIndex, boxes: gtBoxes)
         gtExistsOnDisk = saved.exists
+        gtCanRetryDelete = false
         boxesDirty = false
         updateWindowDocumentState()
         let file = URL(fileURLWithPath: saved.gt_path).lastPathComponent
@@ -305,6 +331,68 @@ public final class WorkspaceStore: ObservableObject {
             statusMessage = "当前无标签，未创建标签文件。"
         }
         return saved
+    }
+
+    @discardableResult
+    public func flushPendingAnnotationsOnClose() -> Error? {
+        guard canSaveAnnotations else { return nil }
+        do {
+            try saveCurrentAnnotations()
+            return nil
+        } catch {
+            statusMessage = "保存失败：\(error.localizedDescription)"
+            return error
+        }
+    }
+
+    public func cleanupEmptyLabels() async throws -> CleanupEmptyLabelsPayload {
+        guard !images.isEmpty else {
+            return CleanupEmptyLabelsPayload(scanned: 0, deleted: 0, deleted_paths: [], errors: [], cancelled: false)
+        }
+        var flushedDeletedPath: String?
+        if canSaveAnnotations {
+            let saved = try saveCurrentAnnotations()
+            if saved.deleted {
+                flushedDeletedPath = saved.gt_path
+            }
+        }
+
+        let engine = self.bridge
+        let raw = try await Task.detached(priority: .userInitiated) {
+            try engine.cleanupEmptyLabels()
+        }.value
+
+        var deletedPaths = raw.deleted_paths
+        var scanned = raw.scanned
+        if let flushed = flushedDeletedPath, !deletedPaths.contains(flushed) {
+            deletedPaths.insert(flushed, at: 0)
+            scanned += 1
+        }
+
+        let result = CleanupEmptyLabelsPayload(
+            scanned: scanned,
+            deleted: deletedPaths.count,
+            deleted_paths: deletedPaths,
+            errors: raw.errors,
+            cancelled: raw.cancelled
+        )
+
+        if currentIndex >= 0, !gtPath.isEmpty, deletedPaths.contains(gtPath) {
+            gtExistsOnDisk = false
+            gtCanRetryDelete = false
+            updateWindowDocumentState()
+        }
+
+        if result.deleted > 0 {
+            statusMessage = result.errors.isEmpty
+                ? "已清理 \(result.deleted) 个空标签文件（共检查 \(result.scanned) 个）。"
+                : "已清理 \(result.deleted) 个空标签文件，\(result.errors.count) 个无法处理。"
+        } else if result.errors.isEmpty {
+            statusMessage = "未发现空标签文件（共检查 \(result.scanned) 个）。"
+        } else {
+            statusMessage = "空标签清理存在 \(result.errors.count) 个异常：\(result.errors[0])"
+        }
+        return result
     }
 
     public func refreshDatasetMetrics() async {
@@ -453,7 +541,7 @@ public final class WorkspaceStore: ObservableObject {
     /// Native macOS window polish: red close-button edited dot (`isDocumentEdited`) and titlebar file proxy icon (`representedURL`)!
     private func updateWindowDocumentState() {
         guard let window = NSApp?.mainWindow ?? NSApp?.windows.first else { return }
-        window.isDocumentEdited = boxesDirty
+        window.isDocumentEdited = canSaveAnnotations
         if !currentImagePath.isEmpty {
             window.representedURL = URL(fileURLWithPath: currentImagePath)
         }
@@ -462,7 +550,7 @@ public final class WorkspaceStore: ObservableObject {
 
 extension WorkspaceStore {
     func saveEdits() {
-        guard currentIndex >= 0, boxesDirty else { return }
+        guard canSaveAnnotations else { return }
         do { try saveCurrentAnnotations() }
         catch { statusMessage = "保存失败：\(error.localizedDescription)" }
     }

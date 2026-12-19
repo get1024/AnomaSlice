@@ -66,7 +66,7 @@ final class UpdateStatus: ObservableObject {
                     if !launched { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 }
                 try Task.checkCancellation()
-                guard !store.openingDataset, store.activeExports == 0, !store.showingCatalogSheet,
+                guard !store.openingDataset, !store.cleaningEmptyLabels, store.activeExports == 0, !store.showingCatalogSheet,
                       !store.showingDatasetSheet, !store.editingLabel else {
                     message = "请先完成当前编辑、数据加载或导出，再更新。"
                     return
@@ -74,7 +74,7 @@ final class UpdateStatus: ObservableObject {
                 let alert = NSAlert()
                 alert.messageText = "安装 AnomaSlice \(release.latestVersion)？"
                 var details = "校验已通过。应用将退出，请在系统安装器中完成安装。关闭安装器后应用将重新打开。"
-                if store.boxesDirty {
+                if store.canSaveAnnotations {
                     details += "\n退出前将保存本图标注。若已清空本图，保存会删除对应标签文件。"
                 }
                 if store.hasEditedMasks {
@@ -82,13 +82,13 @@ final class UpdateStatus: ObservableObject {
                 }
                 alert.informativeText = details
                 alert.addButton(withTitle: "取消")
-                alert.addButton(withTitle: store.boxesDirty ? "保存并安装" : "退出并安装")
+                alert.addButton(withTitle: store.canSaveAnnotations ? "保存并安装" : "退出并安装")
                 guard alert.runModal() == .alertSecondButtonReturn else {
                     message = "已取消安装。"
                     return
                 }
                 try Task.checkCancellation()
-                if store.boxesDirty { _ = try store.saveCurrentAnnotations() }
+                if store.canSaveAnnotations { _ = try store.saveCurrentAnnotations() }
                 try ReleaseUpdateService.launchInstaller(file, asset: asset, version: release.latestVersion)
                 launched = true
                 NSApp.terminate(nil)

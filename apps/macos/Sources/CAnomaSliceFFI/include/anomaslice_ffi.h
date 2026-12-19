@@ -72,6 +72,11 @@ char* anomaslice_save_annotations_json(
     const char* boxes_json
 );
 
+char* anomaslice_cleanup_empty_labels_json(
+    AnomaEngine* engine,
+    const AnomaCancelToken* cancel_token
+);
+
 char* anomaslice_scan_dataset_metrics_json(
     AnomaEngine* engine,
     double min_coverage,

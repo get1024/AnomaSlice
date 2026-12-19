@@ -453,6 +453,39 @@ impl AnnotationXml {
         self.source.is_some()
     }
 
+    /// Strict predicate for automatic empty-file deletion (on load or dataset cleanup).
+    /// Returns true ONLY when the file is a valid `DefectDetection` document that unambiguously
+    /// contains zero boxes: `<Count>` is 0 (or blank), `<Detections>` has zero child elements of
+    /// any tag name, and no stray `Detection` node exists under the root element.
+    pub fn is_empty_for_auto_cleanup(&self) -> bool {
+        if !self.exists() || !self.boxes.is_empty() || !self.original.is_empty() {
+            return false;
+        }
+        let Ok(root) = self.template_dom.root_element() else {
+            return false;
+        };
+        if root.name != "DefectDetection" {
+            return false;
+        }
+        let count_text = root.child_text("Count");
+        if !count_text.is_empty() && count_text.parse::<usize>().ok() != Some(0) {
+            return false;
+        }
+        let Ok(detections) = root.one_child("Detections") else {
+            return false;
+        };
+        if detections
+            .children
+            .iter()
+            .any(|node| matches!(node, XmlNode::Element(_)))
+        {
+            return false;
+        }
+        !root.children.iter().any(|node| {
+            matches!(node, XmlNode::Element(el) if el.name.eq_ignore_ascii_case("detection"))
+        })
+    }
+
     pub fn save(&mut self, boxes: &[AnnotationBox]) -> Result<()> {
         if boxes.is_empty() {
             delete_annotation_file(&self.path, self.source.as_deref(), "XML")?;
@@ -669,6 +702,13 @@ impl AnnotationDocument {
         match self {
             Self::Xml(d) => d.exists(),
             Self::Txt(d) => d.exists(),
+        }
+    }
+
+    pub fn is_empty_for_auto_cleanup(&self) -> bool {
+        match self {
+            Self::Xml(d) => d.is_empty_for_auto_cleanup(),
+            Self::Txt(d) => d.is_empty_for_auto_cleanup(),
         }
     }
 

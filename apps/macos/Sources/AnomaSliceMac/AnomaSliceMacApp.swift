@@ -1,8 +1,18 @@
 import AppKit
 import SwiftUI
 
+final class AnomaAppDelegate: NSObject, NSApplicationDelegate {
+    var onShouldTerminate: (@MainActor () -> NSApplication.TerminateReply)?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let handler = onShouldTerminate else { return .terminateNow }
+        return MainActor.assumeIsolated { handler() }
+    }
+}
+
 @main
 struct AnomaSliceMacApp: App {
+    @NSApplicationDelegateAdaptor(AnomaAppDelegate.self) private var appDelegate
     @StateObject private var store = WorkspaceStore()
 
     init() {
@@ -52,6 +62,19 @@ struct AnomaSliceMacApp: App {
             MainWorkspaceView(store: store)
                 .frame(minWidth: 940, minHeight: 600)
                 .preferredColorScheme(appearance.scheme)
+                .onAppear {
+                    appDelegate.onShouldTerminate = {
+                        guard let err = store.flushPendingAnnotationsOnClose() else {
+                            return .terminateNow
+                        }
+                        let alert = NSAlert()
+                        alert.messageText = "退出前保存标签失败"
+                        alert.informativeText = "\(err.localizedDescription)\n\n是否放弃未保存的标签修改并退出？"
+                        alert.addButton(withTitle: "取消")
+                        alert.addButton(withTitle: "仍要退出")
+                        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+                    }
+                }
         }
         .defaultSize(width: 1320, height: 820)
         .windowToolbarStyle(.unified)
@@ -64,7 +87,9 @@ struct AnomaSliceMacApp: App {
                     .disabled(store.openingDataset || store.showingCatalogSheet)
                 Button("保存可编辑标签") { store.saveEdits() }
                     .keyboardShortcut("s")
-                    .disabled(!store.boxesDirty || store.openingDataset)
+                    .disabled(!store.canSaveAnnotations || store.openingDataset || store.cleaningEmptyLabels)
+                Button("清理空标签…") { store.confirmingCleanupEmptyLabels = true }
+                    .disabled(store.images.isEmpty || store.openingDataset || store.cleaningEmptyLabels)
                 Divider()
                 Button("导出图片或缺陷裁剪图…") { promptExportVisuals() }
                     .disabled(store.images.isEmpty || store.openingDataset)

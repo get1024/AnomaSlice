@@ -72,4 +72,61 @@ public sealed class WorkspaceActionsTests
         }
         finally { Directory.Delete(path, recursive: true); }
     }
+
+    [Fact]
+    public async Task EmptyLabelsAreDeletedOnLoadCloseAndBatchCleanup()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"anomaslice-empty-xml-{Guid.NewGuid():N}");
+        var xmlDir = Path.Combine(path, "xml");
+        Directory.CreateDirectory(xmlDir);
+        try
+        {
+            var bmpBytes = Convert.FromHexString(
+                "424D46000000000000003600000028000000020000000200000001001800" +
+                "000000001000000000000000000000000000000000000000FF0000FF00000000FF0000FF00000000");
+            var img1 = Path.Combine(path, "img1.bmp");
+            var img2 = Path.Combine(path, "img2.bmp");
+            var img3 = Path.Combine(path, "img3.bmp");
+            await File.WriteAllBytesAsync(img1, bmpBytes);
+            await File.WriteAllBytesAsync(img2, bmpBytes);
+            await File.WriteAllBytesAsync(img3, bmpBytes);
+
+            const string emptyXml =
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection>\n  <RawCount>0</RawCount>\n  <Count>0</Count>\n  <Detections/>\n</DefectDetection>";
+            const string nonEmptyXml =
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection>\n  <RawCount>1</RawCount>\n  <Count>1</Count>\n  <Detections>\n    <Detection index=\"1\"><x>0</x><y>0</y><width>1</width><height>1</height><message>划痕</message></Detection>\n  </Detections>\n</DefectDetection>";
+
+            var xml1 = Path.Combine(xmlDir, "img1.xml");
+            var xml2 = Path.Combine(xmlDir, "img2.xml");
+            var xml3 = Path.Combine(xmlDir, "img3.xml");
+            await File.WriteAllTextAsync(xml1, emptyXml);
+            await File.WriteAllTextAsync(xml2, emptyXml);
+            await File.WriteAllTextAsync(xml3, nonEmptyXml);
+
+            using var vm = new WorkspaceViewModel();
+            await vm.OpenDatasetAsync(path);
+
+            // img1 is opened initially -> its pre-existing empty XML is auto-deleted on load.
+            Assert.False(File.Exists(xml1));
+            Assert.Contains("已自动删除", vm.StatusMessage);
+            Assert.False(vm.CanSaveAnnotations);
+
+            // Batch cleanup deletes img2's empty XML while keeping img3's non-empty XML.
+            var cleanup = await vm.CleanupEmptyLabelsAsync();
+            Assert.Equal(1, cleanup.Deleted);
+            Assert.False(File.Exists(xml2));
+            Assert.True(File.Exists(xml3));
+
+            // Navigate to img3, clear its box, and flush on window close -> img3.xml is deleted!
+            vm.NavigateTo(2);
+            Assert.Single(vm.GtBoxes);
+            vm.ClearAllBoxes();
+            Assert.True(vm.CanSaveAnnotations);
+            Assert.True(File.Exists(xml3));
+            vm.FlushPendingAnnotationsOnClose();
+            Assert.False(File.Exists(xml3));
+            Assert.False(vm.CanSaveAnnotations);
+        }
+        finally { Directory.Delete(path, recursive: true); }
+    }
 }

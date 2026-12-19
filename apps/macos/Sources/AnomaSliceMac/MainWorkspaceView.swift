@@ -28,6 +28,7 @@ struct MainWorkspaceView: View {
     @State private var inspecting = true
     @State private var confirmingClear = false
     @State private var slicing = false
+    @State private var cleanupSummaryMessage: String?
 
     private var matches: [DatasetItemModel] {
         query.isEmpty ? store.images : store.images.filter { $0.display_name.localizedStandardContains(query) }
@@ -53,6 +54,25 @@ struct MainWorkspaceView: View {
             DatasetSheet { path, gt, prediction in open(path, gt: gt, prediction: prediction) }
         }
         .sheet(isPresented: $store.showingCatalogSheet) { CatalogEditor(store: store) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let window = note.object as? NSWindow, !(window is NSPanel), window.title == "AnomaSlice" {
+                _ = store.flushPendingAnnotationsOnClose()
+            }
+        }
+        .alert("清理当前数据集的空标签？", isPresented: $store.confirmingCleanupEmptyLabels) {
+            Button("取消", role: .cancel) {}
+            Button("开始清理", role: .destructive) { runCleanupEmptyLabels() }
+        } message: {
+            Text("将扫描当前数据集中的全部可编辑 XML / YOLO TXT 标签，并删除没有缺陷框的文件（不影响只读对照标签和图片）。")
+        }
+        .alert("清理空标签", isPresented: Binding(
+            get: { cleanupSummaryMessage != nil },
+            set: { if !$0 { cleanupSummaryMessage = nil } }
+        )) {
+            Button("确定", role: .cancel) { cleanupSummaryMessage = nil }
+        } message: {
+            Text(cleanupSummaryMessage ?? "")
+        }
     }
 
     @ToolbarContentBuilder
@@ -180,7 +200,7 @@ struct MainWorkspaceView: View {
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in
-                guard !store.openingDataset, urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+                guard !store.openingDataset, !store.cleaningEmptyLabels, urls.count == 1, let url = urls.first, url.isFileURL else { return false }
                 open(url.path)
                 return true
             }
@@ -196,7 +216,7 @@ struct MainWorkspaceView: View {
     }
 
     private func open(_ path: String, gt: String? = nil, prediction: String? = nil) {
-        guard !store.openingDataset else { return }
+        guard !store.openingDataset, !store.cleaningEmptyLabels else { return }
         store.openingDataset = true
         Task {
             defer { store.openingDataset = false }
@@ -253,7 +273,7 @@ struct MainWorkspaceView: View {
                     Button { store.saveEdits() } label: {
                         Label("保存标签", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
                     }
-                    .workspacePrimary().help("保存标签 (⌘S)").disabled(!store.boxesDirty)
+                    .workspacePrimary().help("保存标签 (⌘S)").disabled(!store.canSaveAnnotations || store.cleaningEmptyLabels)
                 } else {
                     Button { exportSlices() } label: {
                         Label(slicing ? "正在导出…" : "并行切分导出", systemImage: "square.and.arrow.up")
@@ -347,6 +367,28 @@ struct MainWorkspaceView: View {
                 let result = try await store.runParallelSlice()
                 store.statusMessage = "切分完成 · Normal \(result.normal_paths.count) / Abnormal \(result.abnormal_paths.count)"
             } catch { store.statusMessage = error.localizedDescription }
+        }
+    }
+
+    private func runCleanupEmptyLabels() {
+        guard !store.images.isEmpty, !store.openingDataset, !store.cleaningEmptyLabels else { return }
+        store.cleaningEmptyLabels = true
+        store.statusMessage = "正在扫描并清理空标签…"
+        Task {
+            defer { store.cleaningEmptyLabels = false }
+            do {
+                let res = try await store.cleanupEmptyLabels()
+                var details = res.deleted > 0
+                    ? "已删除 \(res.deleted) 个无缺陷框的标签文件（共检查 \(res.scanned) 个标签文件）。"
+                    : "未发现无缺陷框的标签文件（共检查 \(res.scanned) 个标签文件）。"
+                if !res.errors.isEmpty {
+                    let sample = res.errors.prefix(5).joined(separator: "\n")
+                    details += "\n\n有 \(res.errors.count) 个文件无法处理：\n\(sample)"
+                }
+                cleanupSummaryMessage = details
+            } catch {
+                cleanupSummaryMessage = "清理空标签失败：\(error.localizedDescription)"
+            }
         }
     }
 }

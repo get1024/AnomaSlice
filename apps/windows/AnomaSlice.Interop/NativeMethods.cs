@@ -69,6 +69,9 @@ internal static unsafe partial class NativeMethods
     public static extern nint anomaslice_save_annotations_json(nint engine, nuint index, byte* boxesJson);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nint anomaslice_cleanup_empty_labels_json(nint engine, nint cancelToken);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nint anomaslice_scan_dataset_metrics_json(nint engine, double minCoverage, nint cancelToken);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]

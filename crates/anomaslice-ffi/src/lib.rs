@@ -17,9 +17,9 @@ use anomaslice_core::catalog::label_color;
 use anomaslice_core::{
     export_dataset_parallel, is_label_file, label_dataset_root, match_counts,
     probe_image_dimensions, scan_dataset_metrics_parallel, scan_folder, select_github_release,
-    slice_image_parallel, AnomaError, AnnotationBox, AnnotationDocument, ComparisonSources,
-    DecodedImage, ExportLayer, ExportMode, ExportRequest, GrayMask, GridRect, ImageEntry,
-    LabelCatalog, LabelRecord, ProjectManager, Result, ReviewGrid, SliceParams,
+    slice_image_parallel, AnomaError, AnnotationBox, AnnotationDocument, CachedDirectoryLookup,
+    ComparisonSources, DecodedImage, ExportLayer, ExportMode, ExportRequest, GrayMask, GridRect,
+    ImageEntry, LabelCatalog, LabelRecord, ProjectManager, Result, ReviewGrid, SliceParams,
 };
 
 const DEFAULT_CACHE_BUDGET_BYTES: u64 = 1536 * 1024 * 1024; // 1.5 GiB
@@ -715,6 +715,9 @@ struct LoadedAnnotationsOut {
     gt_path: String,
     gt_exists: bool,
     gt_boxes: Vec<AnnotationBox>,
+    gt_deleted_on_load: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gt_cleanup_error: Option<String>,
     has_comparison: bool,
     prediction_path: Option<String>,
     prediction_exists: bool,
@@ -722,6 +725,37 @@ struct LoadedAnnotationsOut {
     prediction_error: Option<String>,
     image_width: u64,
     image_height: u64,
+}
+
+fn mark_gt_state(st: &mut SessionState, index: usize, doc_path: &Path, now_exists: bool) {
+    if let Some(comp) = &mut st.comparison {
+        if now_exists {
+            comp.mark_gt_saved(doc_path);
+        } else {
+            comp.mark_gt_deleted(doc_path);
+        }
+    } else if let Some(entry) = st.entries.get_mut(index) {
+        if now_exists {
+            entry.xml = Some(doc_path.to_path_buf());
+        } else {
+            entry.xml = None;
+            entry.default_target = Some(doc_path.to_path_buf());
+        }
+        st.entry_map.insert(entry.image.clone(), entry.clone());
+    }
+}
+
+fn cleanup_empty_loaded_doc(
+    gt_doc: &mut AnnotationDocument,
+    catalog: &LabelCatalog,
+) -> (bool, Option<String>) {
+    if !gt_doc.is_empty_for_auto_cleanup() {
+        return (false, None);
+    }
+    match gt_doc.save(&[], Some(catalog)) {
+        Ok(()) => (true, None),
+        Err(err) => (false, Some(err.to_string())),
+    }
 }
 
 #[no_mangle]
@@ -762,17 +796,25 @@ pub unsafe extern "C" fn anomaslice_load_annotations_json(
                     pred_err = Some(e.to_string());
                 }
             }
-            let gt_doc = AnnotationDocument::open_path(
+            let mut gt_doc = AnnotationDocument::open_path(
                 &pair.gt,
                 false,
                 Some((img_w, img_h)),
                 Some(&img_path),
                 Some(&catalog),
             )?;
+            let (gt_deleted_on_load, gt_cleanup_error) =
+                cleanup_empty_loaded_doc(&mut gt_doc, &catalog);
+            if gt_deleted_on_load {
+                let doc_path = gt_doc.path().to_path_buf();
+                mark_gt_state(&mut st, index, &doc_path, false);
+            }
             let out = LoadedAnnotationsOut {
                 gt_path: gt_doc.path().to_string_lossy().into_owned(),
                 gt_exists: gt_doc.exists(),
                 gt_boxes: gt_doc.boxes().to_vec(),
+                gt_deleted_on_load,
+                gt_cleanup_error,
                 has_comparison: true,
                 prediction_path: Some(pair.prediction.to_string_lossy().into_owned()),
                 prediction_exists: pred_exists,
@@ -796,12 +838,20 @@ pub unsafe extern "C" fn anomaslice_load_annotations_json(
                 .get(&key_str)
                 .cloned()
                 .unwrap_or_default();
-            let gt_doc =
+            let mut gt_doc =
                 AnnotationDocument::for_image(&entry, img_w, img_h, &embedded, Some(&catalog))?;
+            let (gt_deleted_on_load, gt_cleanup_error) =
+                cleanup_empty_loaded_doc(&mut gt_doc, &catalog);
+            if gt_deleted_on_load {
+                let doc_path = gt_doc.path().to_path_buf();
+                mark_gt_state(&mut st, index, &doc_path, false);
+            }
             let out = LoadedAnnotationsOut {
                 gt_path: gt_doc.path().to_string_lossy().into_owned(),
                 gt_exists: gt_doc.exists(),
                 gt_boxes: gt_doc.boxes().to_vec(),
+                gt_deleted_on_load,
+                gt_cleanup_error,
                 has_comparison: false,
                 prediction_path: None,
                 prediction_exists: false,
@@ -846,6 +896,11 @@ pub unsafe extern "C" fn anomaslice_save_annotations_json(
         let catalog = st.catalog.clone();
 
         if !st.open_docs.contains_key(&index) {
+            if boxes.is_empty() {
+                return Err(AnomaError::validation(
+                    "当前图片标注尚未加载，已阻止删除标签文件。",
+                ));
+            }
             let (w, h) = probe_image_dimensions(&img_path)?;
             let doc = if let Some(comp) = &st.comparison {
                 let pair = comp.resolve(&img_path)?;
@@ -884,24 +939,7 @@ pub unsafe extern "C" fn anomaslice_save_annotations_json(
             (was, doc.path().to_path_buf(), doc.exists())
         };
 
-        if let Some(comp) = &mut st.comparison {
-            if now_exists {
-                comp.mark_gt_saved(&doc_path);
-            } else {
-                comp.mark_gt_deleted(&doc_path);
-            }
-        } else {
-            let st_ref = &mut *st;
-            if let Some(entry) = st_ref.entries.get_mut(index) {
-                if now_exists {
-                    entry.xml = Some(doc_path.clone());
-                } else {
-                    entry.xml = None;
-                    entry.default_target = Some(doc_path.clone());
-                }
-                st_ref.entry_map.insert(entry.image.clone(), entry.clone());
-            }
-        }
+        mark_gt_state(&mut st, index, &doc_path, now_exists);
 
         Ok(SaveAnnotationsOut {
             gt_path: doc_path.to_string_lossy().into_owned(),
@@ -911,6 +949,145 @@ pub unsafe extern "C" fn anomaslice_save_annotations_json(
         })
     }))
     .unwrap_or_else(|_| Err(AnomaError::validation("保存标注内部异常")))
+    .map(ok_json)
+    .unwrap_or_else(|e| err_json(e.to_string()))
+}
+
+#[derive(Serialize)]
+struct CleanupEmptyLabelsOut {
+    scanned: usize,
+    deleted: usize,
+    deleted_paths: Vec<String>,
+    errors: Vec<String>,
+    cancelled: bool,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn anomaslice_cleanup_empty_labels_json(
+    engine: *mut AnomaEngine,
+    cancel_token: *const AnomaCancelToken,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| -> Result<CleanupEmptyLabelsOut> {
+        if engine.is_null() {
+            return Err(AnomaError::validation("无效的引擎实例"));
+        }
+        let eng = &*engine;
+        let (entries, image_paths, comparison, catalog) = {
+            let st = eng.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                st.entries.clone(),
+                st.image_paths.clone(),
+                st.comparison.clone(),
+                st.catalog.clone(),
+            )
+        };
+
+        let cancel = cancel_ref(cancel_token);
+        let lookup = CachedDirectoryLookup::new();
+        let mut scanned = 0usize;
+        let mut deleted_items: Vec<(usize, PathBuf)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut cancelled = false;
+
+        for (index, img_path) in image_paths.iter().enumerate() {
+            if cancel.is_some_and(|c| c.load(AtomicOrdering::Relaxed)) {
+                cancelled = true;
+                break;
+            }
+            let img_name = img_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+
+            let target = if let Some(comp) = &comparison {
+                match comp.resolve_with_cache(img_path, &lookup) {
+                    Ok(pair) => {
+                        if comp.protects_prediction(&pair.gt) {
+                            continue;
+                        }
+                        pair.gt
+                    }
+                    Err(err) => {
+                        errors.push(format!("{img_name}：{err}"));
+                        continue;
+                    }
+                }
+            } else {
+                let Some(entry) = entries.get(index) else {
+                    continue;
+                };
+                if !entry.issue.is_empty() {
+                    errors.push(format!("{img_name}：{}", entry.issue));
+                    continue;
+                }
+                match entry.target() {
+                    Ok(path) => path,
+                    Err(err) => {
+                        errors.push(format!("{img_name}：{err}"));
+                        continue;
+                    }
+                }
+            };
+
+            if !target.is_file() {
+                continue;
+            }
+            scanned += 1;
+
+            let mut doc = match AnnotationDocument::open_path(
+                &target,
+                true,
+                None,
+                Some(img_path),
+                Some(&catalog),
+            ) {
+                Ok(doc) => doc,
+                Err(AnomaError::NotFound(_)) => continue,
+                Err(err) => {
+                    let label_name = target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(img_name);
+                    errors.push(format!("{label_name}：{err}"));
+                    continue;
+                }
+            };
+
+            if doc.is_empty_for_auto_cleanup() {
+                match doc.save(&[], Some(&catalog)) {
+                    Ok(()) => deleted_items.push((index, target)),
+                    Err(err) => {
+                        let label_name = target
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(img_name);
+                        errors.push(format!("{label_name}：{err}"));
+                    }
+                }
+            }
+        }
+
+        if !deleted_items.is_empty() {
+            let mut st = eng.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (index, doc_path) in &deleted_items {
+                mark_gt_state(&mut st, *index, doc_path, false);
+                st.open_docs.remove(index);
+            }
+        }
+
+        let deleted_paths: Vec<String> = deleted_items
+            .iter()
+            .map(|(_, p)| p.to_string_lossy().into_owned())
+            .collect();
+        Ok(CleanupEmptyLabelsOut {
+            scanned,
+            deleted: deleted_paths.len(),
+            deleted_paths,
+            errors,
+            cancelled,
+        })
+    }))
+    .unwrap_or_else(|_| Err(AnomaError::validation("清理空标签内部异常")))
     .map(ok_json)
     .unwrap_or_else(|e| err_json(e.to_string()))
 }
@@ -1567,6 +1744,183 @@ mod tests {
             anomaslice_string_free(save_ptr);
             assert_eq!(save_v["ok"], true);
             assert_eq!(save_v["data"]["box_count"], 1);
+
+            anomaslice_engine_free(engine);
+        }
+    }
+
+    #[test]
+    fn ffi_auto_deletes_empty_xml_on_load_and_cleans_up_dataset() {
+        unsafe {
+            let engine = anomaslice_engine_new(64 * 1024 * 1024);
+            assert!(!engine.is_null());
+
+            let dir = TempDir::new().unwrap();
+            let xml_dir = dir.path().join("xml");
+            let pred_dir = dir.path().join("preds");
+            fs::create_dir_all(&xml_dir).unwrap();
+            fs::create_dir_all(&pred_dir).unwrap();
+
+            let (_, _, rgba) = DecodedImage::solid_bgra(32, 32, 20, 40, 60, 255)
+                .unwrap()
+                .crop_to_rgba8(0, 0, 32, 32)
+                .unwrap();
+            for name in ["a.png", "b.png", "c.png", "d.png"] {
+                anomaslice_core::fs_atomic::save_png_atomic(
+                    &dir.path().join(name),
+                    32,
+                    32,
+                    png::ColorType::Rgba,
+                    &rgba,
+                    false,
+                )
+                .unwrap();
+            }
+
+            let empty_xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection>\n  <RawCount>0</RawCount>\n  <Count>0</Count>\n  <Detections/>\n</DefectDetection>";
+            let non_empty_xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection>\n  <RawCount>1</RawCount>\n  <Count>1</Count>\n  <Detections>\n    <Detection index=\"1\"><x>1</x><y>2</y><width>5</width><height>6</height><message>划痕</message></Detection>\n  </Detections>\n</DefectDetection>";
+            let xml_a = xml_dir.join("a.xml");
+            let xml_b = xml_dir.join("b.xml");
+            let xml_c = xml_dir.join("c.xml");
+            let txt_d = dir.path().join("d.txt");
+            let pred_a = pred_dir.join("a.xml");
+            fs::write(&xml_a, empty_xml).unwrap();
+            fs::write(&xml_b, empty_xml).unwrap();
+            fs::write(&xml_c, non_empty_xml).unwrap();
+            fs::write(&txt_d, "   \r\n\n").unwrap();
+            fs::write(&pred_a, empty_xml).unwrap();
+
+            let open_req = CString::new(
+                serde_json::json!({
+                    "source_path": dir.path().to_string_lossy(),
+                    "prediction_source": pred_dir.to_string_lossy()
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let open_ptr = anomaslice_open_dataset_json(engine, open_req.as_ptr(), ptr::null());
+            let open_v: Value =
+                serde_json::from_str(CStr::from_ptr(open_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(open_ptr);
+            assert_eq!(open_v["ok"], true);
+
+            // Loading image 0 ("a.png") auto-deletes its empty editable XML, while read-only prediction XML stays intact.
+            let load_ptr = anomaslice_load_annotations_json(engine, 0);
+            let load_v: Value =
+                serde_json::from_str(CStr::from_ptr(load_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(load_ptr);
+            assert_eq!(load_v["ok"], true);
+            assert_eq!(load_v["data"]["gt_deleted_on_load"], true);
+            assert_eq!(load_v["data"]["gt_exists"], false);
+            assert!(!xml_a.exists());
+            assert!(pred_a.exists());
+
+            // Batch cleanup deletes remaining empty editable XML (b.xml) and empty YOLO TXT (d.txt),
+            // preserves non-empty GT (c.xml) and read-only prediction (preds/a.xml).
+            let clean_ptr = anomaslice_cleanup_empty_labels_json(engine, ptr::null());
+            let clean_v: Value =
+                serde_json::from_str(CStr::from_ptr(clean_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(clean_ptr);
+            assert_eq!(clean_v["ok"], true);
+            assert_eq!(clean_v["data"]["deleted"], 2);
+            assert_eq!(clean_v["data"]["scanned"], 3);
+            assert!(!xml_b.exists());
+            assert!(!txt_d.exists());
+            assert!(xml_c.exists());
+            assert!(pred_a.exists());
+
+            // Adding a box to a cleaned image recreates its XML cleanly without concurrency errors.
+            let boxes_c = CString::new(
+                serde_json::json!([{"label": "污渍", "bbox": [2.0, 3.0, 10.0, 12.0]}]).to_string(),
+            )
+            .unwrap();
+            let save_ptr = anomaslice_save_annotations_json(engine, 0, boxes_c.as_ptr());
+            let save_v: Value =
+                serde_json::from_str(CStr::from_ptr(save_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(save_ptr);
+            assert_eq!(save_v["ok"], true);
+            assert_eq!(save_v["data"]["exists"], true);
+            assert!(xml_a.exists());
+
+            // Safety checks: suspicious Count>0 with empty Detections, unrecognized child element inside Detections,
+            // non-DefectDetection XML, and saving [] on an unloaded image must NEVER delete files.
+            let dir_safe = TempDir::new().unwrap();
+            let safe_xml_dir = dir_safe.path().join("xml");
+            fs::create_dir_all(&safe_xml_dir).unwrap();
+            for name in ["mismatch.png", "unknown_child.png", "voc.png", "unloaded.png"] {
+                anomaslice_core::fs_atomic::save_png_atomic(
+                    &dir_safe.path().join(name),
+                    32,
+                    32,
+                    png::ColorType::Rgba,
+                    &rgba,
+                    false,
+                )
+                .unwrap();
+            }
+            let mismatch_xml = safe_xml_dir.join("mismatch.xml");
+            let unknown_child_xml = safe_xml_dir.join("unknown_child.xml");
+            let voc_xml = safe_xml_dir.join("voc.xml");
+            let unloaded_xml = safe_xml_dir.join("unloaded.xml");
+            fs::write(
+                &mismatch_xml,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection><Count>2</Count><Detections/></DefectDetection>",
+            )
+            .unwrap();
+            fs::write(
+                &unknown_child_xml,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DefectDetection><Count>0</Count><Detections><detection><x>1</x></detection></Detections></DefectDetection>",
+            )
+            .unwrap();
+            fs::write(
+                &voc_xml,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<annotation><object><name>scratch</name></object></annotation>",
+            )
+            .unwrap();
+            fs::write(&unloaded_xml, non_empty_xml).unwrap();
+
+            let open_safe_req = CString::new(
+                serde_json::json!({ "source_path": dir_safe.path().to_string_lossy() }).to_string(),
+            )
+            .unwrap();
+            let open_safe_ptr =
+                anomaslice_open_dataset_json(engine, open_safe_req.as_ptr(), ptr::null());
+            let open_safe_v: Value =
+                serde_json::from_str(CStr::from_ptr(open_safe_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(open_safe_ptr);
+            assert_eq!(open_safe_v["ok"], true);
+
+            // Loading mismatch.png (idx 0) and unknown_child.png (idx 1) must NOT auto-delete them.
+            for idx in [0usize, 1usize] {
+                let p = anomaslice_load_annotations_json(engine, idx);
+                let v: Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+                anomaslice_string_free(p);
+                assert_eq!(v["ok"], true);
+                assert_eq!(v["data"]["gt_deleted_on_load"], false);
+            }
+            assert!(mismatch_xml.exists());
+            assert!(unknown_child_xml.exists());
+
+            // Batch cleanup must delete 0 files here.
+            let clean_safe_ptr = anomaslice_cleanup_empty_labels_json(engine, ptr::null());
+            let clean_safe_v: Value =
+                serde_json::from_str(CStr::from_ptr(clean_safe_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(clean_safe_ptr);
+            assert_eq!(clean_safe_v["ok"], true);
+            assert_eq!(clean_safe_v["data"]["deleted"], 0);
+            assert!(mismatch_xml.exists());
+            assert!(unknown_child_xml.exists());
+            assert!(voc_xml.exists());
+            assert!(unloaded_xml.exists());
+
+            // Saving [] on unloaded.png (idx 2, never loaded via load_annotations) must be rejected and keep unloaded.xml!
+            let empty_boxes_c = CString::new("[]").unwrap();
+            let bad_save_ptr = anomaslice_save_annotations_json(engine, 2, empty_boxes_c.as_ptr());
+            let bad_save_v: Value =
+                serde_json::from_str(CStr::from_ptr(bad_save_ptr).to_str().unwrap()).unwrap();
+            anomaslice_string_free(bad_save_ptr);
+            assert_eq!(bad_save_v["ok"], false);
+            assert!(unloaded_xml.exists());
 
             anomaslice_engine_free(engine);
         }

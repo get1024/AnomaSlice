@@ -64,6 +64,8 @@ public sealed record LoadedAnnotationsDto(
     [property: JsonPropertyName("gt_path")] string GtPath,
     [property: JsonPropertyName("gt_exists")] bool GtExists,
     [property: JsonPropertyName("gt_boxes")] List<AnnotationBoxDto> GtBoxes,
+    [property: JsonPropertyName("gt_deleted_on_load")] bool GtDeletedOnLoad,
+    [property: JsonPropertyName("gt_cleanup_error")] string? GtCleanupError,
     [property: JsonPropertyName("has_comparison")] bool HasComparison,
     [property: JsonPropertyName("prediction_path")] string? PredictionPath,
     [property: JsonPropertyName("prediction_exists")] bool PredictionExists,
@@ -78,6 +80,14 @@ public sealed record SaveAnnotationsResultDto(
     [property: JsonPropertyName("exists")] bool Exists,
     [property: JsonPropertyName("box_count")] int BoxCount,
     [property: JsonPropertyName("deleted")] bool Deleted
+);
+
+public sealed record CleanupEmptyLabelsResultDto(
+    [property: JsonPropertyName("scanned")] int Scanned,
+    [property: JsonPropertyName("deleted")] int Deleted,
+    [property: JsonPropertyName("deleted_paths")] List<string> DeletedPaths,
+    [property: JsonPropertyName("errors")] List<string> Errors,
+    [property: JsonPropertyName("cancelled")] bool Cancelled
 );
 
 public sealed record DatasetMetricsResultDto(

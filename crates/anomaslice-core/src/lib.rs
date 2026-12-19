@@ -13,8 +13,8 @@ pub mod yolo_annotations;
 
 pub use catalog::{AnnotationBox, AnnotationStore, LabelCatalog, LabelRecord, LegacyIntBox};
 pub use comparison::{
-     scan_dataset_metrics_parallel, ComparisonConfig, ComparisonSources, DatasetMetricsSummary,
-    XmlPair,
+    scan_dataset_metrics_parallel, CachedDirectoryLookup, ComparisonConfig, ComparisonSources,
+    DatasetMetricsSummary, XmlPair,
 };
 pub use dataset::{is_label_file, label_dataset_root, scan_folder, ImageEntry};
 pub use error::{AnomaError, Result};

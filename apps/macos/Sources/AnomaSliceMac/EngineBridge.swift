@@ -62,6 +62,8 @@ public struct LoadedAnnotationsPayload: Decodable {
     public let gt_path: String
     public let gt_exists: Bool
     public let gt_boxes: [AnnotationBoxModel]
+    public let gt_deleted_on_load: Bool
+    public let gt_cleanup_error: String?
     public let has_comparison: Bool
     public let prediction_path: String?
     public let prediction_exists: Bool
@@ -76,6 +78,14 @@ public struct SaveAnnotationsPayload: Decodable {
     public let exists: Bool
     public let box_count: Int
     public let deleted: Bool
+}
+
+public struct CleanupEmptyLabelsPayload: Decodable {
+    public let scanned: Int
+    public let deleted: Int
+    public let deleted_paths: [String]
+    public let errors: [String]
+    public let cancelled: Bool
 }
 
 public struct DatasetMetricsPayload: Decodable {
@@ -305,6 +315,10 @@ public final class AnomaEngineBridge: @unchecked Sendable {
         return try json.withCString { cstr in
             try consumeRustJson(anomaslice_save_annotations_json(handle, index, cstr))
         }
+    }
+
+    public func cleanupEmptyLabels(cancelToken: CancelTokenHandle? = nil) throws -> CleanupEmptyLabelsPayload {
+        try consumeRustJson(anomaslice_cleanup_empty_labels_json(handle, cancelToken?.raw))
     }
 
     public func scanDatasetMetrics(minCoverage: Double, cancelToken: CancelTokenHandle? = nil) throws -> DatasetMetricsPayload {

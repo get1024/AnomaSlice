@@ -42,7 +42,9 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     private ulong _imageHeight;
     private int? _selectedBoxIndex;
     private bool _boxesDirty;
+    private bool _annotationsLoaded;
     private bool _gtExistsOnDisk;
+    private bool _gtCanRetryDelete;
     private string _gtPath = string.Empty;
     private bool _hasComparison;
     private string _statusMessage = "就绪";
@@ -101,6 +103,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
                 _currentIndex = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(PositionSummary));
+                OnPropertyChanged(nameof(CanSaveAnnotations));
             }
         }
     }
@@ -140,8 +143,15 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
     public bool BoxesDirty
     {
         get => _boxesDirty;
-        private set { _boxesDirty = value; OnPropertyChanged(); }
+        private set
+        {
+            _boxesDirty = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanSaveAnnotations));
+        }
     }
+
+    public bool CanSaveAnnotations => _annotationsLoaded && CurrentIndex >= 0 && (BoxesDirty || _gtCanRetryDelete);
 
     public bool HasComparison
     {
@@ -249,7 +259,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         string? predictionSource = null,
         CancellationToken ct = default)
     {
-        if (BoxesDirty && CurrentIndex >= 0)
+        if (CanSaveAnnotations)
         {
             SaveCurrentAnnotations();
         }
@@ -291,7 +301,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         {
             return;
         }
-        if (BoxesDirty && CurrentIndex >= 0)
+        if (CanSaveAnnotations)
         {
             SaveCurrentAnnotations();
         }
@@ -300,6 +310,17 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
 
     private void LoadImageAtIndex(int index)
     {
+        _annotationsLoaded = false;
+        _gtExistsOnDisk = false;
+        _gtCanRetryDelete = false;
+        _gtPath = string.Empty;
+        GtBoxes.Clear();
+        PredictionBoxes.Clear();
+        _boxUndoStack.Clear();
+        _boxRedoStack.Clear();
+        BoxesDirty = false;
+        SelectedBoxIndex = null;
+
         CurrentIndex = index;
         var item = Images[index];
         CurrentImagePath = item.Path;
@@ -310,22 +331,18 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         _gtPath = loaded.GtPath;
         _gtExistsOnDisk = loaded.GtExists;
 
-        GtBoxes.Clear();
         foreach (var b in loaded.GtBoxes)
         {
             GtBoxes.Add(b);
         }
 
-        PredictionBoxes.Clear();
         foreach (var p in loaded.PredictionBoxes)
         {
             PredictionBoxes.Add(p);
         }
 
-        _boxUndoStack.Clear();
-        _boxRedoStack.Clear();
-        BoxesDirty = false;
-        SelectedBoxIndex = null;
+        _gtCanRetryDelete = _gtExistsOnDisk && GtBoxes.Count == 0 && !string.IsNullOrEmpty(loaded.GtCleanupError);
+        _annotationsLoaded = true;
 
         if (HasComparison)
         {
@@ -341,9 +358,14 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
         // Trigger asynchronous background decode of adjacent +-2 images for <5ms A/D switching!
         _session.PrefetchAround(index, radius: 2, overviewMaxDim: 4096);
 
-        StatusMessage = _gtExistsOnDisk
-            ? $"可编辑标签 · {Path.GetFileName(_gtPath)}（{GtBoxes.Count} 个框）"
-            : $"当前无标签（有框后保存为 {Path.GetFileName(_gtPath)}）";
+        StatusMessage = !string.IsNullOrEmpty(loaded.GtCleanupError)
+            ? $"当前无缺陷框，但自动删除 {Path.GetFileName(_gtPath)} 失败：{loaded.GtCleanupError}"
+            : loaded.GtDeletedOnLoad
+                ? $"当前无缺陷框，已自动删除 {Path.GetFileName(_gtPath)}。"
+                : _gtExistsOnDisk
+                    ? $"可编辑标签 · {Path.GetFileName(_gtPath)}（{GtBoxes.Count} 个框）"
+                    : $"当前无标签（有框后保存为 {Path.GetFileName(_gtPath)}）";
+        OnPropertyChanged(nameof(CanSaveAnnotations));
     }
 
     public LabelTypingDecision InspectTypedToken(string rawInput, out string resolvedLabel)
@@ -367,6 +389,10 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
 
     public void AddBox(double x, double y, double width, double height, string rawLabel)
     {
+        if (!_annotationsLoaded || CurrentIndex < 0)
+        {
+            throw new InvalidOperationException("当前图片标注尚未加载完成。");
+        }
         var resolved = _session.ResolveLabelToken(rawLabel);
         if (string.IsNullOrWhiteSpace(resolved.Resolved))
         {
@@ -495,19 +521,82 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged, IDisposable
 
     public SaveAnnotationsResultDto SaveCurrentAnnotations()
     {
-        if (CurrentIndex < 0)
+        if (CurrentIndex < 0 || !_annotationsLoaded)
         {
-            throw new InvalidOperationException("尚未打开图片");
+            throw new InvalidOperationException("尚未加载当前图片标注");
         }
         var res = _session.SaveAnnotations(CurrentIndex, GtBoxes.ToList());
         _gtExistsOnDisk = res.Exists;
+        _gtCanRetryDelete = false;
         BoxesDirty = false;
+        OnPropertyChanged(nameof(CanSaveAnnotations));
         StatusMessage = res.Deleted
             ? $"当前无标签，已删除 {Path.GetFileName(res.GtPath)}。"
             : res.Exists
                 ? $"可编辑标签已保存，当前 {res.BoxCount} 个框。"
                 : "当前无标签，未创建标签文件。";
         return res;
+    }
+
+    public void FlushPendingAnnotationsOnClose()
+    {
+        if (CanSaveAnnotations)
+        {
+            SaveCurrentAnnotations();
+        }
+    }
+
+    public async Task<CleanupEmptyLabelsResultDto> CleanupEmptyLabelsAsync(CancellationToken ct = default)
+    {
+        if (Images.Count == 0)
+        {
+            return new CleanupEmptyLabelsResultDto(0, 0, [], [], false);
+        }
+
+        string? flushedDeletedPath = null;
+        if (CanSaveAnnotations)
+        {
+            var saved = SaveCurrentAnnotations();
+            if (saved.Deleted)
+            {
+                flushedDeletedPath = saved.GtPath;
+            }
+        }
+
+        var raw = await _session.CleanupEmptyLabelsAsync(ct);
+        var deletedPaths = new List<string>(raw.DeletedPaths);
+        var scanned = raw.Scanned;
+        if (!string.IsNullOrEmpty(flushedDeletedPath)
+            && !deletedPaths.Contains(flushedDeletedPath, StringComparer.OrdinalIgnoreCase))
+        {
+            deletedPaths.Insert(0, flushedDeletedPath);
+            scanned++;
+        }
+
+        var result = new CleanupEmptyLabelsResultDto(
+            scanned,
+            deletedPaths.Count,
+            deletedPaths,
+            raw.Errors,
+            raw.Cancelled);
+
+        if (CurrentIndex >= 0
+            && !string.IsNullOrEmpty(_gtPath)
+            && deletedPaths.Contains(_gtPath, StringComparer.OrdinalIgnoreCase))
+        {
+            _gtExistsOnDisk = false;
+            _gtCanRetryDelete = false;
+            OnPropertyChanged(nameof(CanSaveAnnotations));
+        }
+
+        StatusMessage = result.Deleted > 0
+            ? result.Errors.Count == 0
+                ? $"已清理 {result.Deleted} 个空标签文件（共检查 {result.Scanned} 个）。"
+                : $"已清理 {result.Deleted} 个空标签文件，{result.Errors.Count} 个无法处理。"
+            : result.Errors.Count == 0
+                ? $"未发现空标签文件（共检查 {result.Scanned} 个）。"
+                : $"空标签清理存在 {result.Errors.Count} 个异常：{result.Errors[0]}";
+        return result;
     }
 
     public async Task RefreshDatasetMetricsAsync()

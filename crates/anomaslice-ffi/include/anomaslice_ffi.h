@@ -99,6 +99,12 @@ char* anomaslice_save_annotations_json(
     const char* boxes_json
 );
 
+/// Scan all images in the open dataset and delete existing editable GT label files that contain 0 boxes.
+char* anomaslice_cleanup_empty_labels_json(
+    AnomaEngine* engine,
+    const AnomaCancelToken* cancel_token
+);
+
 /// Evaluate multi-core dataset recall metrics across the entire open comparison dataset.
 char* anomaslice_scan_dataset_metrics_json(
     AnomaEngine* engine,

@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window
     private bool _openingDataset;
     private bool _slicing;
     private bool _exporting;
+    private bool _cleaningEmptyLabels;
+    private bool _forceClose;
     private bool _compact;
     private readonly WorkspacePreferences _preferences = WorkspacePreferences.Load();
 
@@ -83,6 +85,8 @@ public sealed partial class MainWindow : Window
         RootGrid.RequestedTheme = _preferences.Appearance;
         ImageListView.ItemsSource = _vm.Images;
         SyncUiFromViewModel(nameof(WorkspaceViewModel.Mode));
+
+        AppWindow.Closing += MainWindow_Closing;
 
         Closed += (_, _) =>
         {
@@ -151,7 +155,8 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(StatusText, _vm.StatusMessage);
         PositionLabel.Text = hasData ? _vm.PositionSummary : "预览";
         ExportMenu.IsEnabled = ExportTopButton.IsEnabled = ImageSearch.IsEnabled = FitButton.IsEnabled = hasData;
-        SaveMenu.IsEnabled = SaveXmlButton.IsEnabled = _vm.BoxesDirty;
+        CleanupEmptyLabelsMenu.IsEnabled = hasData && !_openingDataset && !_cleaningEmptyLabels;
+        SaveMenu.IsEnabled = SaveXmlButton.IsEnabled = _vm.CanSaveAnnotations;
         PreviousButton.IsEnabled = _vm.CurrentIndex > 0;
         NextButton.IsEnabled = _vm.CurrentIndex >= 0 && _vm.CurrentIndex + 1 < _vm.Images.Count;
         UndoMenu.IsEnabled = UndoButton.IsEnabled = _vm.CanUndo;
@@ -1008,7 +1013,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenDatasetAsync(string source, string? gt = null, string? prediction = null)
     {
-        if (_openingDataset || _slicing) return;
+        if (_openingDataset || _slicing || _cleaningEmptyLabels) return;
         _openingDataset = true;
         InteractionBar.IsHitTestVisible = WorkspaceGrid.IsHitTestVisible = false;
         try
@@ -1186,6 +1191,91 @@ public sealed partial class MainWindow : Window
         _vm.Redo();
         RefreshBoxListUi();
         RefreshMaskTexture();
+    }
+
+    private async void MainWindow_Closing(
+        Microsoft.UI.Windowing.AppWindow sender,
+        Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+    {
+        if (_forceClose)
+        {
+            return;
+        }
+        CancelInlineEditor();
+        if (!_vm.CanSaveAnnotations)
+        {
+            return;
+        }
+        try
+        {
+            _vm.FlushPendingAnnotationsOnClose();
+        }
+        catch (Exception ex)
+        {
+            args.Cancel = true;
+            var dlg = new ContentDialog
+            {
+                Title = "关闭前保存标签失败",
+                Content = $"{ex.Message}\n\n是否放弃未保存的标签修改并关闭窗口？",
+                PrimaryButtonText = "仍要关闭",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = RootGrid.XamlRoot
+            };
+            if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+            {
+                _forceClose = true;
+                Close();
+            }
+        }
+    }
+
+    private async void CleanupEmptyLabels_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.Images.Count == 0 || _openingDataset || _slicing || _exporting || _cleaningEmptyLabels)
+        {
+            return;
+        }
+        CancelInlineEditor();
+        var confirm = new ContentDialog
+        {
+            Title = "清理当前数据集的空标签？",
+            Content = "将扫描当前数据集中的全部可编辑 XML / YOLO TXT 标签，并删除没有缺陷框的文件（不影响只读对照标签和图片）。",
+            PrimaryButtonText = "开始清理",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        _cleaningEmptyLabels = true;
+        CleanupEmptyLabelsMenu.IsEnabled = false;
+        StatusText.Text = "正在扫描并清理空标签…";
+        try
+        {
+            var res = await _vm.CleanupEmptyLabelsAsync();
+            var details = res.Deleted > 0
+                ? $"已删除 {res.Deleted} 个无缺陷框的标签文件（共检查 {res.Scanned} 个标签文件）。"
+                : $"未发现无缺陷框的标签文件（共检查 {res.Scanned} 个标签文件）。";
+            if (res.Errors.Count > 0)
+            {
+                var sample = string.Join("\n", res.Errors.Take(5));
+                details += $"\n\n有 {res.Errors.Count} 个文件无法处理：\n{sample}";
+            }
+            await ShowMessageAsync("清理空标签完成", details);
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("清理空标签失败", ex.Message);
+        }
+        finally
+        {
+            _cleaningEmptyLabels = false;
+            SyncUiFromViewModel(nameof(WorkspaceViewModel.CanSaveAnnotations));
+        }
     }
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
